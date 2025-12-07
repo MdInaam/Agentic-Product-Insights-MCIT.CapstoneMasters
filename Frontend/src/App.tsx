@@ -1,216 +1,217 @@
-import React, { useEffect, useMemo, useState } from "react";
+import React, { useEffect, useState } from "react";
 import "./App.css";
 
+// --- Types matching your Backend Schema ---
 type Role = "user" | "assistant";
 
 interface Message {
   id: string;
   role: Role;
   content: string;
-  createdAt: string;
+  created_at: string;
 }
 
-interface Chat {
+interface ChatSessionSummary {
   id: string;
   title: string;
-  createdAt: string;
-  messages: Message[];
+  updated_at: string;
 }
 
-const STORAGE_KEY = "psc_chats_v1";
-
-const createInitialMessage = (): Message => ({
-  id: crypto.randomUUID(),
-  role: "assistant",
-  content:
-    "Hey, I’m your Product Sentiment Cloud assistant. Ask me anything about your scraped product reviews or products.",
-  createdAt: new Date().toISOString(),
-});
-
-const createNewChat = (): Chat => {
-  const now = new Date().toISOString();
-  return {
-    id: crypto.randomUUID(),
-    title: "New conversation",
-    createdAt: now,
-    messages: [createInitialMessage()],
-  };
-};
+// --- API Helper ---
+const API_URL = "http://127.0.0.1:8000";
 
 const App: React.FC = () => {
-  const [chats, setChats] = useState<Chat[]>([]);
-  const [activeChatId, setActiveChatId] = useState<string | null>(null);
+  // State
+  const [sessions, setSessions] = useState<ChatSessionSummary[]>([]);
+  const [activeSessionId, setActiveSessionId] = useState<string | null>(null);
+  const [messages, setMessages] = useState<Message[]>([]);
+  
   const [input, setInput] = useState("");
   const [isSidebarOpen, setIsSidebarOpen] = useState(false);
   const [isSending, setIsSending] = useState(false);
+  const [isLoadingHistory, setIsLoadingHistory] = useState(false);
 
-  // load from localStorage once
+  // 1. Load Session List on Mount
   useEffect(() => {
-    try {
-      const raw = localStorage.getItem(STORAGE_KEY);
-      if (raw) {
-        const parsed: Chat[] = JSON.parse(raw);
-        if (parsed.length > 0) {
-          setChats(parsed);
-          setActiveChatId(parsed[0].id);
-          return;
-        }
-      }
-    } catch {
-      // ignore and fall back to new chat
-    }
-
-    const initial = createNewChat();
-    setChats([initial]);
-    setActiveChatId(initial.id);
+    fetchSessions();
   }, []);
 
-  // persist chats
+  // 2. Load Messages when Active Session Changes
   useEffect(() => {
-    if (chats.length === 0) return;
-    localStorage.setItem(STORAGE_KEY, JSON.stringify(chats));
-  }, [chats]);
+    if (!activeSessionId) {
+      setMessages([]);
+      return;
+    }
+    fetchMessages(activeSessionId);
+  }, [activeSessionId]);
 
-  const activeChat = useMemo(() => {
-    if (!activeChatId) return chats[0];
-    return chats.find((c) => c.id === activeChatId) ?? chats[0];
-  }, [chats, activeChatId]);
+  // --- API Functions ---
 
-  const handleToggleSidebar = () => setIsSidebarOpen((prev) => !prev);
-
-  const handleSelectChat = (chatId: string) => {
-    setActiveChatId(chatId);
-    setIsSidebarOpen(false);
+  const fetchSessions = async () => {
+    try {
+      const res = await fetch(`${API_URL}/chat/sessions`);
+      if (res.ok) {
+        const data = await res.json();
+        setSessions(data);
+        // If we have sessions but none selected, select the most recent
+        if (data.length > 0 && !activeSessionId) {
+          setActiveSessionId(data[0].id);
+        }
+      }
+    } catch (err) {
+      console.error("Failed to load sessions", err);
+    }
   };
 
-  const handleNewChat = () => {
-    const chat = createNewChat();
-    setChats((prev) => [chat, ...prev]);
-    setActiveChatId(chat.id);
-    setIsSidebarOpen(false);
+  const fetchMessages = async (sessionId: string) => {
+    setIsLoadingHistory(true);
+    try {
+      const res = await fetch(`${API_URL}/chat/sessions/${sessionId}`);
+      if (res.ok) {
+        const data = await res.json();
+        // Backend returns { id, title, messages: [...] }
+        setMessages(data.messages || []);
+      }
+    } catch (err) {
+      console.error("Failed to load history", err);
+    } finally {
+      setIsLoadingHistory(false);
+    }
   };
 
-  const updateChatTitleIfNeeded = (chat: Chat, userText: string): string => {
-    if (chat.title !== "New conversation") return chat.title;
-    const trimmed = userText.trim();
-    if (!trimmed) return chat.title;
-    return trimmed.length > 40 ? trimmed.slice(0, 37) + "..." : trimmed;
+  const createNewSession = async () => {
+    try {
+      const res = await fetch(`${API_URL}/chat/sessions`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ title: "New Chat" }),
+      });
+      if (res.ok) {
+        const newSession = await res.json();
+        setSessions((prev) => [newSession, ...prev]);
+        setActiveSessionId(newSession.id);
+        setMessages([]); // Start empty
+        setIsSidebarOpen(false); // Close mobile sidebar if open
+      }
+    } catch (err) {
+      console.error("Failed to create session", err);
+    }
   };
 
-  const handleSend = async (e: React.FormEvent) => {
+  const sendMessage = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!activeChat || !input.trim() || isSending) return;
+    if (!input.trim() || isSending) return;
 
-    const text = input.trim();
+    // If no session exists, create one first
+    let currentSessionId = activeSessionId;
+    if (!currentSessionId) {
+      try {
+        const res = await fetch(`${API_URL}/chat/sessions`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ title: "New Chat" }),
+        });
+        if (res.ok) {
+          const newSession = await res.json();
+          setSessions((prev) => [newSession, ...prev]);
+          setActiveSessionId(newSession.id);
+          currentSessionId = newSession.id;
+        } else {
+          return;
+        }
+      } catch (err) {
+        console.error("Failed to create auto-session", err);
+        return;
+      }
+    }
+
+    const userText = input.trim();
     setInput("");
     setIsSending(true);
 
-    const userMessage: Message = {
+    // Optimistic UI update (show user message immediately)
+    const tempUserMsg: Message = {
       id: crypto.randomUUID(),
       role: "user",
-      content: text,
-      createdAt: new Date().toISOString(),
+      content: userText,
+      created_at: new Date().toISOString(),
     };
-
-    // push user message immediately
-    setChats((prev) =>
-      prev.map((chat) =>
-        chat.id === activeChat.id
-          ? {
-              ...chat,
-              title: updateChatTitleIfNeeded(chat, text),
-              messages: [...chat.messages, userMessage],
-            }
-          : chat
-      )
-    );
+    setMessages((prev) => [...prev, tempUserMsg]);
 
     try {
-      const res = await fetch("http://127.0.0.1:8000/chat/", {
+      const res = await fetch(`${API_URL}/chat/`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ message: text }),
+        body: JSON.stringify({
+          session_id: currentSessionId,
+          message: userText,
+        }),
       });
 
-      if (!res.ok) {
-        throw new Error(`Backend error: ${res.status}`);
-      }
+      if (!res.ok) throw new Error("Failed to send");
 
-      const data: { reply: string } = await res.json();
+      const data = await res.json(); // { reply, session_id, message_id }
 
-      const assistantMessage: Message = {
-        id: crypto.randomUUID(),
+      const assistantMsg: Message = {
+        id: data.message_id,
         role: "assistant",
         content: data.reply,
-        createdAt: new Date().toISOString(),
+        created_at: new Date().toISOString(),
       };
 
-      setChats((prev) =>
-        prev.map((chat) =>
-          chat.id === activeChat.id
-            ? {
-                ...chat,
-                messages: [...chat.messages, assistantMessage],
-              }
-            : chat
-        )
-      );
+      setMessages((prev) => [...prev, assistantMsg]);
+      
+      // Refresh session list to update timestamps
+      fetchSessions(); 
+
     } catch (err) {
-      console.error("Chat error:", err);
-      const assistantMessage: Message = {
+      console.error("Chat error", err);
+      const errorMsg: Message = {
         id: crypto.randomUUID(),
         role: "assistant",
-        content:
-          "Sorry, something went wrong talking to the backend. Please try again.",
-        createdAt: new Date().toISOString(),
+        content: "Error: Could not connect to the backend.",
+        created_at: new Date().toISOString(),
       };
-      setChats((prev) =>
-        prev.map((chat) =>
-          chat.id === activeChat.id
-            ? {
-                ...chat,
-                messages: [...chat.messages, assistantMessage],
-              }
-            : chat
-        )
-      );
+      setMessages((prev) => [...prev, errorMsg]);
     } finally {
       setIsSending(false);
     }
   };
 
+  // --- Render Helpers ---
+  
+  const handleToggleSidebar = () => setIsSidebarOpen((prev) => !prev);
+
   return (
     <div className="psc-root">
       {isSidebarOpen && (
-        <div
-          className="psc-sidebar-backdrop"
-          onClick={handleToggleSidebar}
-        ></div>
+        <div className="psc-sidebar-backdrop" onClick={handleToggleSidebar}></div>
       )}
 
       {/* Sidebar */}
-      <aside
-        className={`psc-sidebar ${isSidebarOpen ? "psc-sidebar--open" : ""}`}
-      >
+      <aside className={`psc-sidebar ${isSidebarOpen ? "psc-sidebar--open" : ""}`}>
         <div className="psc-sidebar-header">
           <span className="psc-logo-mark">𝜋</span>
-          <span className="psc-sidebar-title">Conversations</span>
+          <span className="psc-sidebar-title">History</span>
         </div>
-        <button className="psc-new-chat-btn" onClick={handleNewChat}>
+        <button className="psc-new-chat-btn" onClick={createNewSession}>
           + New chat
         </button>
         <div className="psc-chat-list">
-          {chats.map((chat) => (
+          {sessions.map((sess) => (
             <button
-              key={chat.id}
+              key={sess.id}
               className={`psc-chat-list-item ${
-                chat.id === activeChat?.id ? "psc-chat-list-item--active" : ""
+                sess.id === activeSessionId ? "psc-chat-list-item--active" : ""
               }`}
-              onClick={() => handleSelectChat(chat.id)}
+              onClick={() => {
+                setActiveSessionId(sess.id);
+                setIsSidebarOpen(false);
+              }}
             >
-              <div className="psc-chat-list-title">{chat.title}</div>
+              <div className="psc-chat-list-title">{sess.title || "Untitled Chat"}</div>
               <div className="psc-chat-list-sub">
-                {new Date(chat.createdAt).toLocaleString()}
+                {new Date(sess.updated_at).toLocaleDateString()}
               </div>
             </button>
           ))}
@@ -219,7 +220,6 @@ const App: React.FC = () => {
 
       {/* Main shell */}
       <div className="psc-shell">
-        {/* Header */}
         <header className="psc-header">
           <div className="psc-header-left">
             <button
@@ -256,7 +256,15 @@ const App: React.FC = () => {
         <main className="psc-main">
           <div className="psc-chat-card">
             <div className="psc-chat-scroll">
-              {activeChat?.messages.map((msg) => (
+              {isLoadingHistory && <div className="psc-empty-state">Loading history...</div>}
+              
+              {!isLoadingHistory && messages.length === 0 && (
+                <div className="psc-empty-state">
+                  Start a new conversation to begin.
+                </div>
+              )}
+
+              {messages.map((msg) => (
                 <div
                   key={msg.id}
                   className={`psc-message psc-message--${msg.role}`}
@@ -264,20 +272,16 @@ const App: React.FC = () => {
                   <div className="psc-message-bubble">{msg.content}</div>
                 </div>
               ))}
-              {!activeChat && (
-                <div className="psc-empty-state">
-                  Start a new conversation to begin.
-                </div>
-              )}
             </div>
 
             {/* Input */}
-            <form className="psc-input-row" onSubmit={handleSend}>
+            <form className="psc-input-row" onSubmit={sendMessage}>
               <input
                 className="psc-input"
                 placeholder="Ask about your products or Reddit reviews…"
                 value={input}
                 onChange={(e) => setInput(e.target.value)}
+                disabled={isSending}
               />
               <button
                 type="submit"

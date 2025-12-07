@@ -56,8 +56,9 @@ def scrape_reddit_for_product(product_name: str) -> Dict:
 
         posts.append(post)
 
-    # Apply our hybrid keyword + metadata filtering and ranking
-    filtered_posts = filter_and_rank_posts(posts)
+# Apply our hybrid keyword + metadata filtering and ranking
+    # PASS PRODUCT NAME HERE
+    filtered_posts = filter_and_rank_posts(posts, product_name)
 
     return {
         "query": query,
@@ -65,3 +66,5 @@ def scrape_reddit_for_product(product_name: str) -> Dict:
         "filtered_count": len(filtered_posts),
         "posts": filtered_posts,
     }
+
+
