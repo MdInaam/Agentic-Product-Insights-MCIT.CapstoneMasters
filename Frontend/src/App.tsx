@@ -18,6 +18,7 @@ import {
 // --- Types matching your Backend Schema ---
 type Role = "user" | "assistant";
 type ViewMode = "dashboard" | "chat";
+type ProductTab = "overview" | "progress";
 
 interface Message {
   id: string;
@@ -88,8 +89,74 @@ interface SentimentOverTimePoint {
   negative: number;
 }
 
+interface ProgressScrapeSession {
+  id: number;
+  started_at: string | null;
+  finished_at: string | null;
+  data_range_start: string | null;
+  data_range_end: string | null;
+  time_window: string | null;
+  total_posts_fetched: number;
+  total_posts_filtered: number;
+  status: string | null;
+  error_message: string | null;
+}
+
+interface ScrapingProgressData {
+  total_sessions: number;
+  last_session: ProgressScrapeSession | null;
+  last_period: { start: string; end: string } | null;
+  sessions: ProgressScrapeSession[];
+  total_posts: number;
+  posts_with_comments: number;
+  posts_missing_comments: number;
+}
+
+interface AnalysisCounts {
+  total_comments: number;
+  analyzed: number;
+  pending: number;
+  failed: number;
+}
+
+interface ProgressTopComment {
+  id: number;
+  body: string;
+  score: number;
+  created_at: string | null;
+  sentiment: string | null;
+  complaint_category: string | null;
+}
+
+interface AnalysisProgressData {
+  product_id: number;
+  product_name: string;
+  scraping: ScrapingProgressData;
+  analysis: AnalysisCounts;
+  insights: {
+    top_upvoted: ProgressTopComment | null;
+    top_positive: ProgressTopComment | null;
+    top_negative: ProgressTopComment | null;
+  };
+}
+
 // --- API Helper ---
 const API_URL = "http://127.0.0.1:8000";
+
+const MONTH_OPTIONS = [
+  { value: 1, label: "Jan" },
+  { value: 2, label: "Feb" },
+  { value: 3, label: "Mar" },
+  { value: 4, label: "Apr" },
+  { value: 5, label: "May" },
+  { value: 6, label: "Jun" },
+  { value: 7, label: "Jul" },
+  { value: 8, label: "Aug" },
+  { value: 9, label: "Sep" },
+  { value: 10, label: "Oct" },
+  { value: 11, label: "Nov" },
+  { value: 12, label: "Dec" },
+];
 
 const App: React.FC = () => {
   // State
@@ -111,6 +178,15 @@ const App: React.FC = () => {
   const [isLoadingTimeSeries, setIsLoadingTimeSeries] = useState(false);
   const [comparisonProduct, setComparisonProduct] = useState<Product | null>(null);
   const [comparisonSummary, setComparisonSummary] = useState<ProductSummary | null>(null);
+  const [productTab, setProductTab] = useState<ProductTab>("overview");
+  const [analysisProgress, setAnalysisProgress] = useState<AnalysisProgressData | null>(null);
+  const [isLoadingProgress, setIsLoadingProgress] = useState(false);
+  const [progressError, setProgressError] = useState<string | null>(null);
+  const [showScrapeForm, setShowScrapeForm] = useState(false);
+  const [scrapeMonth, setScrapeMonth] = useState<string>("");
+  const [scrapeYear, setScrapeYear] = useState<string>("");
+  const [isStartingScrape, setIsStartingScrape] = useState(false);
+  const [isRunningBatch, setIsRunningBatch] = useState(false);
 
   // 1. Load Session List on Mount
   useEffect(() => {
@@ -166,6 +242,18 @@ const App: React.FC = () => {
     }
   }, [productSummary, products, selectedProduct]);
 
+  useEffect(() => {
+    if (!selectedProduct) {
+      setAnalysisProgress(null);
+      return;
+    }
+    fetchAnalysisProgress(selectedProduct);
+  }, [selectedProduct]);
+
+  useEffect(() => {
+    setProductTab("overview");
+  }, [selectedProduct]);
+
   // --- API Functions ---
 
   const fetchProducts = async () => {
@@ -211,6 +299,25 @@ const App: React.FC = () => {
       setSentimentOverTime([]);
     } finally {
       setIsLoadingTimeSeries(false);
+    }
+  };
+
+  const fetchAnalysisProgress = async (productId: number) => {
+    setIsLoadingProgress(true);
+    setProgressError(null);
+    try {
+      const res = await fetch(`${API_URL}/products/${productId}/analysis_progress`);
+      if (!res.ok) {
+        throw new Error(await res.text());
+      }
+      const data: AnalysisProgressData = await res.json();
+      setAnalysisProgress(data);
+    } catch (err) {
+      console.error("Failed to load analysis progress", err);
+      setAnalysisProgress(null);
+      setProgressError("Failed to load analysis progress");
+    } finally {
+      setIsLoadingProgress(false);
     }
   };
 
@@ -378,6 +485,60 @@ const App: React.FC = () => {
     }
   };
 
+  const handleStartScrape = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!selectedProduct) return;
+    const monthNumber = Number(scrapeMonth);
+    const yearNumber = Number(scrapeYear);
+    if (!monthNumber || !yearNumber) {
+      setProgressError("Please select month and year");
+      return;
+    }
+
+    setIsStartingScrape(true);
+    setProgressError(null);
+    try {
+      const res = await fetch(`${API_URL}/products/${selectedProduct}/scrape_sessions`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ month: monthNumber, year: yearNumber }),
+      });
+      if (!res.ok) {
+        throw new Error(await res.text());
+      }
+      await fetchAnalysisProgress(selectedProduct);
+      setShowScrapeForm(false);
+      setScrapeMonth("");
+      setScrapeYear("");
+    } catch (err) {
+      console.error("Failed to start scrape session", err);
+      setProgressError("Failed to start new scrape session");
+    } finally {
+      setIsStartingScrape(false);
+    }
+  };
+
+  const handleRunAnalysisBatch = async () => {
+    if (!selectedProduct) return;
+    setIsRunningBatch(true);
+    setProgressError(null);
+    try {
+      const res = await fetch(`${API_URL}/products/${selectedProduct}/analysis/batch`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+      });
+      if (!res.ok) {
+        throw new Error(await res.text());
+      }
+      await fetchAnalysisProgress(selectedProduct);
+    } catch (err) {
+      console.error("Failed to run analysis batch", err);
+      setProgressError("Failed to run analysis batch");
+    } finally {
+      setIsRunningBatch(false);
+    }
+  };
+
   // --- Derived values for dashboard ---
   
   const totalReviews = productSummary?.total_reviews ?? 0;
@@ -386,6 +547,21 @@ const App: React.FC = () => {
     productSummary?.avg_confidence != null
       ? `${(productSummary.avg_confidence * 100).toFixed(1)}%`
       : "N/A";
+
+  const formatDateTime = (iso?: string | null) =>
+    iso ? new Date(iso).toLocaleString() : "—";
+
+  const formatDateOnly = (iso?: string | null) =>
+    iso ? new Date(iso).toLocaleDateString() : "—";
+
+  const analysisPercentComplete =
+    analysisProgress && analysisProgress.analysis.total_comments > 0
+      ? Math.round(
+          (analysisProgress.analysis.analyzed /
+            analysisProgress.analysis.total_comments) *
+            100
+        )
+      : 0;
 
   const topSentiment = (() => {
     if (!productSummary) return "N/A";
@@ -847,240 +1023,449 @@ const App: React.FC = () => {
                     <h2>{productSummary?.product_name || "Loading..."}</h2>
                   </div>
 
-                  {/* Top: Insights from Real Data */}
-                  {isLoadingSummary ? (
-                    <div className="psc-empty-state">Loading product insights...</div>
-                  ) : productSummary ? (
-                    <>
-                      <div className="psc-dashboard-section psc-dashboard-insights">
-                        <h3>Product Insights</h3>
-                        <div className="psc-insights-grid">
-                          <div className="psc-insight-card">
-                            <div className="psc-insight-label">Selected Product</div>
-                            <div className="psc-insight-value">
-                              {selectedProduct != null
-                                ? products.find((p) => p.id === selectedProduct)?.name ?? "—"
-                                : "None"}
+                  <div className="psc-product-tabs">
+                    <button
+                      className={`psc-tab ${productTab === "overview" ? "psc-tab--active" : ""}`}
+                      onClick={() => setProductTab("overview")}
+                    >
+                      Overview
+                    </button>
+                    <button
+                      className={`psc-tab ${productTab === "progress" ? "psc-tab--active" : ""}`}
+                      onClick={() => setProductTab("progress")}
+                    >
+                      Analysis Progress
+                    </button>
+                  </div>
+
+                  {productTab === "overview" ? (
+                    /* Top: Insights from Real Data */
+                    isLoadingSummary ? (
+                      <div className="psc-empty-state">Loading product insights...</div>
+                    ) : productSummary ? (
+                      <>
+                        <div className="psc-dashboard-section psc-dashboard-insights">
+                          <h3>Product Insights</h3>
+                          <div className="psc-insights-grid">
+                            <div className="psc-insight-card">
+                              <div className="psc-insight-label">Selected Product</div>
+                              <div className="psc-insight-value">
+                                {selectedProduct != null
+                                  ? products.find((p) => p.id === selectedProduct)?.name ?? "—"
+                                  : "None"}
+                              </div>
                             </div>
-                          </div>
-                          <div className="psc-insight-card">
-                            <div className="psc-insight-label">Total Reviews (analyzed)</div>
-                            <div className="psc-insight-value">{totalReviews}</div>
-                          </div>
-                          <div className="psc-insight-card">
-                            <div className="psc-insight-label">Avg LLM Confidence</div>
-                            <div className="psc-insight-value">{avgConfidenceDisplay}</div>
-                          </div>
-                          <div className="psc-insight-card">
-                            <div className="psc-insight-label">Top Sentiment / Complaint</div>
-                            <div className="psc-insight-value">
-                              {topSentiment} {topComplaint !== "N/A" ? `· ${topComplaint}` : ""}
+                            <div className="psc-insight-card">
+                              <div className="psc-insight-label">Total Reviews (analyzed)</div>
+                              <div className="psc-insight-value">{totalReviews}</div>
+                            </div>
+                            <div className="psc-insight-card">
+                              <div className="psc-insight-label">Avg LLM Confidence</div>
+                              <div className="psc-insight-value">{avgConfidenceDisplay}</div>
+                            </div>
+                            <div className="psc-insight-card">
+                              <div className="psc-insight-label">Top Sentiment / Complaint</div>
+                              <div className="psc-insight-value">
+                                {topSentiment} {topComplaint !== "N/A" ? `· ${topComplaint}` : ""}
+                              </div>
                             </div>
                           </div>
                         </div>
-                      </div>
 
-                      {/* Bottom: Real Charts */}
-                      <div className="psc-dashboard-section psc-dashboard-charts">
-                        <h3>Analytics</h3>
-                        <div className="psc-charts-grid">
-                          <div className="psc-chart-placeholder">
-                            <div className="psc-chart-label">Sentiment Distribution</div>
-                            {isLoadingSummary ? (
-                              <div>Loading summary…</div>
-                            ) : !productSummary || productSummary.total_reviews === 0 ? (
-                              <div>No analyzed reviews yet.</div>
-                            ) : (
-                              <ResponsiveContainer width="100%" height={220}>
-                                <PieChart>
-                                  <RechartsTooltip />
-                                  <Pie
-                                    data={sentimentChartData}
-                                    dataKey="value"
-                                    nameKey="name"
-                                    innerRadius={40}
-                                    outerRadius={80}
-                                    paddingAngle={3}
-                                    label={({ name, value }) => `${name}: ${value}`}
-                                  >
-                                    {sentimentChartData.map((_, index) => (
-                                      <Cell key={`cell-${index}`} fill={SENTIMENT_COLORS[index % SENTIMENT_COLORS.length]} />
-                                    ))}
-                                  </Pie>
-                                </PieChart>
-                              </ResponsiveContainer>
-                            )}
-                          </div>
-
-                          <div className="psc-chart-placeholder">
-                            <div className="psc-chart-label">Reviews Over Time</div>
-                            {isLoadingTimeSeries ? (
-                              <div>Loading time series…</div>
-                            ) : sentimentOverTimeChartData.length === 0 ? (
-                              <div>No time series data yet.</div>
-                            ) : (
-                              <ResponsiveContainer width="100%" height={220}>
-                                <LineChart data={sentimentOverTimeChartData}>
-                                  <CartesianGrid strokeDasharray="3 3" opacity={0.3} />
-                                  <XAxis dataKey="date" />
-                                  <YAxis allowDecimals={false} />
-                                  <RechartsTooltip />
-                                  <Line
-                                    type="monotone"
-                                    dataKey="positive"
-                                    stroke="#22c55e"
-                                    strokeWidth={2}
-                                    dot={false}
-                                  />
-                                  <Line
-                                    type="monotone"
-                                    dataKey="neutral"
-                                    stroke="#9ca3af"
-                                    strokeWidth={2}
-                                    dot={false}
-                                  />
-                                  <Line
-                                    type="monotone"
-                                    dataKey="negative"
-                                    stroke="#f97373"
-                                    strokeWidth={2}
-                                    dot={false}
-                                  />
-                                </LineChart>
-                              </ResponsiveContainer>
-                            )}
-                          </div>
-                        </div>
-
-                        {/* Complaint Categories Chart */}
-                        {productSummary && productSummary.total_reviews > 0 && (
-                          <div className="psc-dashboard-section">
-                            <h3>Top Complaint Categories</h3>
+                        {/* Bottom: Real Charts */}
+                        <div className="psc-dashboard-section psc-dashboard-charts">
+                          <h3>Analytics</h3>
+                          <div className="psc-charts-grid">
                             <div className="psc-chart-placeholder">
+                              <div className="psc-chart-label">Sentiment Distribution</div>
                               {isLoadingSummary ? (
-                                <div>Loading complaints…</div>
-                              ) : complaintChartData.length === 0 ? (
-                                <div>No clear complaint categories detected.</div>
+                                <div>Loading summary…</div>
+                              ) : !productSummary || productSummary.total_reviews === 0 ? (
+                                <div>No analyzed reviews yet.</div>
                               ) : (
                                 <ResponsiveContainer width="100%" height={220}>
-                                  <BarChart data={complaintChartData}>
-                                    <XAxis dataKey="name" />
+                                  <PieChart>
+                                    <RechartsTooltip />
+                                    <Pie
+                                      data={sentimentChartData}
+                                      dataKey="value"
+                                      nameKey="name"
+                                      innerRadius={40}
+                                      outerRadius={80}
+                                      paddingAngle={3}
+                                      label={({ name, value }) => `${name}: ${value}`}
+                                    >
+                                      {sentimentChartData.map((_, index) => (
+                                        <Cell key={`cell-${index}`} fill={SENTIMENT_COLORS[index % SENTIMENT_COLORS.length]} />
+                                      ))}
+                                    </Pie>
+                                  </PieChart>
+                                </ResponsiveContainer>
+                              )}
+                            </div>
+
+                            <div className="psc-chart-placeholder">
+                              <div className="psc-chart-label">Reviews Over Time</div>
+                              {isLoadingTimeSeries ? (
+                                <div>Loading time series…</div>
+                              ) : sentimentOverTimeChartData.length === 0 ? (
+                                <div>No time series data yet.</div>
+                              ) : (
+                                <ResponsiveContainer width="100%" height={220}>
+                                  <LineChart data={sentimentOverTimeChartData}>
+                                    <CartesianGrid strokeDasharray="3 3" opacity={0.3} />
+                                    <XAxis dataKey="date" />
                                     <YAxis allowDecimals={false} />
                                     <RechartsTooltip />
-                                    <Bar dataKey="value" fill={COMPLAINT_COLOR} radius={[4, 4, 0, 0]} />
-                                  </BarChart>
+                                    <Line
+                                      type="monotone"
+                                      dataKey="positive"
+                                      stroke="#22c55e"
+                                      strokeWidth={2}
+                                      dot={false}
+                                    />
+                                    <Line
+                                      type="monotone"
+                                      dataKey="neutral"
+                                      stroke="#9ca3af"
+                                      strokeWidth={2}
+                                      dot={false}
+                                    />
+                                    <Line
+                                      type="monotone"
+                                      dataKey="negative"
+                                      stroke="#f97373"
+                                      strokeWidth={2}
+                                      dot={false}
+                                    />
+                                  </LineChart>
                                 </ResponsiveContainer>
                               )}
                             </div>
                           </div>
-                        )}
 
-                        {/* Recent Reviews / Comments Section */}
-                        {productSummary && (
-                          <div className="psc-dashboard-section psc-reviews-section">
-                            <h3>Recent Reviews</h3>
-                            <div className="psc-reviews-grid">
-                              {productSummary.recent_examples.positive.length > 0 && (
-                                <div className="psc-review-group">
-                                  <div className="psc-review-sentiment-header psc-positive">Positive</div>
-                                  <div className="psc-review-list">
-                                    {productSummary.recent_examples.positive.slice(0, 2).map((comment) => (
-                                      <div key={comment.comment_id} className="psc-review-card">
-                                        <div className="psc-review-body">{comment.body}</div>
-                                        {comment.confidence != null && (
-                                          <div className="psc-review-confidence">
-                                            Confidence: {(comment.confidence * 100).toFixed(0)}%
-                                          </div>
-                                        )}
-                                      </div>
-                                    ))}
-                                  </div>
-                                </div>
-                              )}
-
-                              {productSummary.recent_examples.neutral.length > 0 && (
-                                <div className="psc-review-group">
-                                  <div className="psc-review-sentiment-header psc-neutral">Neutral</div>
-                                  <div className="psc-review-list">
-                                    {productSummary.recent_examples.neutral.slice(0, 2).map((comment) => (
-                                      <div key={comment.comment_id} className="psc-review-card">
-                                        <div className="psc-review-body">{comment.body}</div>
-                                        {comment.confidence != null && (
-                                          <div className="psc-review-confidence">
-                                            Confidence: {(comment.confidence * 100).toFixed(0)}%
-                                          </div>
-                                        )}
-                                      </div>
-                                    ))}
-                                  </div>
-                                </div>
-                              )}
-
-                              {productSummary.recent_examples.negative.length > 0 && (
-                                <div className="psc-review-group">
-                                  <div className="psc-review-sentiment-header psc-negative">Negative</div>
-                                  <div className="psc-review-list">
-                                    {productSummary.recent_examples.negative.slice(0, 2).map((comment) => (
-                                      <div key={comment.comment_id} className="psc-review-card">
-                                        <div className="psc-review-body">{comment.body}</div>
-                                        {comment.confidence != null && (
-                                          <div className="psc-review-confidence">
-                                            Confidence: {(comment.confidence * 100).toFixed(0)}%
-                                          </div>
-                                        )}
-                                      </div>
-                                    ))}
-                                  </div>
-                                </div>
-                              )}
-                            </div>
-                          </div>
-                        )}
-
-                        {/* Comparison Section */}
-                        {productSummary && (
-                          <div className="psc-comparison-box">
-                            <div className="psc-comparison-header">
-                              <h3>Product Comparison</h3>
-                            </div>
-                            <div className="psc-comparison-row">
-                              <div className="psc-comparison-product">
-                                <div className="psc-comparison-product-name">Current: {productSummary.product_name}</div>
-                                <div className="psc-comparison-stats">
-                                  <span className="psc-comparison-stat">{totalReviews} reviews</span>
-                                  <span className="psc-comparison-stat">{avgConfidenceDisplay} confidence</span>
-                                  <span className="psc-comparison-stat">{topSentiment}</span>
-                                </div>
+                          {/* Complaint Categories Chart */}
+                          {productSummary && productSummary.total_reviews > 0 && (
+                            <div className="psc-dashboard-section">
+                              <h3>Top Complaint Categories</h3>
+                              <div className="psc-chart-placeholder">
+                                {isLoadingSummary ? (
+                                  <div>Loading complaints…</div>
+                                ) : complaintChartData.length === 0 ? (
+                                  <div>No clear complaint categories detected.</div>
+                                ) : (
+                                  <ResponsiveContainer width="100%" height={220}>
+                                    <BarChart data={complaintChartData}>
+                                      <XAxis dataKey="name" />
+                                      <YAxis allowDecimals={false} />
+                                      <RechartsTooltip />
+                                      <Bar dataKey="value" fill={COMPLAINT_COLOR} radius={[4, 4, 0, 0]} />
+                                    </BarChart>
+                                  </ResponsiveContainer>
+                                )}
                               </div>
-                              <div className="psc-comparison-divider" />
-                              {comparisonProduct && (
-                                <div className="psc-comparison-product">
-                                  <div className="psc-comparison-product-name">Compared: {comparisonProduct.name}</div>
-                                  <div className="psc-comparison-stats">
-                                    <span className="psc-comparison-stat">{comparisonSummary?.total_reviews ?? 0} reviews</span>
-                                    <span className="psc-comparison-stat">
-                                      {comparisonSummary?.avg_confidence != null
-                                        ? `${(comparisonSummary.avg_confidence * 100).toFixed(1)}%`
-                                        : "N/A"}
-                                    </span>
-                                    <span className="psc-comparison-stat">
-                                      {comparisonSummary?.total_reviews && comparisonSummary.total_reviews > 0
-                                        ? Object.entries(comparisonSummary.sentiment_distribution ?? {}).reduce(
-                                            (max, [sentiment, count]) => (count > max.count ? { sentiment, count } : max),
-                                            { sentiment: "N/A", count: 0 }
-                                          ).sentiment
-                                        : "N/A"}
-                                    </span>
+                            </div>
+                          )}
+
+                          {/* Recent Reviews / Comments Section */}
+                          {productSummary && (
+                            <div className="psc-dashboard-section psc-reviews-section">
+                              <h3>Recent Reviews</h3>
+                              <div className="psc-reviews-grid">
+                                {productSummary.recent_examples.positive.length > 0 && (
+                                  <div className="psc-review-group">
+                                    <div className="psc-review-sentiment-header psc-positive">Positive</div>
+                                    <div className="psc-review-list">
+                                      {productSummary.recent_examples.positive.slice(0, 2).map((comment) => (
+                                        <div key={comment.comment_id} className="psc-review-card">
+                                          <div className="psc-review-body">{comment.body}</div>
+                                          {comment.confidence != null && (
+                                            <div className="psc-review-confidence">
+                                              Confidence: {(comment.confidence * 100).toFixed(0)}%
+                                            </div>
+                                          )}
+                                        </div>
+                                      ))}
+                                    </div>
                                   </div>
+                                )}
+
+                                {productSummary.recent_examples.neutral.length > 0 && (
+                                  <div className="psc-review-group">
+                                    <div className="psc-review-sentiment-header psc-neutral">Neutral</div>
+                                    <div className="psc-review-list">
+                                      {productSummary.recent_examples.neutral.slice(0, 2).map((comment) => (
+                                        <div key={comment.comment_id} className="psc-review-card">
+                                          <div className="psc-review-body">{comment.body}</div>
+                                          {comment.confidence != null && (
+                                            <div className="psc-review-confidence">
+                                              Confidence: {(comment.confidence * 100).toFixed(0)}%
+                                            </div>
+                                          )}
+                                        </div>
+                                      ))}
+                                    </div>
+                                  </div>
+                                )}
+
+                                {productSummary.recent_examples.negative.length > 0 && (
+                                  <div className="psc-review-group">
+                                    <div className="psc-review-sentiment-header psc-negative">Negative</div>
+                                    <div className="psc-review-list">
+                                      {productSummary.recent_examples.negative.slice(0, 2).map((comment) => (
+                                        <div key={comment.comment_id} className="psc-review-card">
+                                          <div className="psc-review-body">{comment.body}</div>
+                                          {comment.confidence != null && (
+                                            <div className="psc-review-confidence">
+                                              Confidence: {(comment.confidence * 100).toFixed(0)}%
+                                            </div>
+                                          )}
+                                        </div>
+                                      ))}
+                                    </div>
+                                  </div>
+                                )}
+                              </div>
+                            </div>
+                          )}
+
+                          {/* Comparison Section */}
+                          {productSummary && (
+                            <div className="psc-comparison-box">
+                              <div className="psc-comparison-header">
+                                <h3>Product Comparison</h3>
+                              </div>
+                              <div className="psc-comparison-row">
+                                <div className="psc-comparison-product">
+                                  <div className="psc-comparison-product-name">Current: {productSummary.product_name}</div>
+                                  <div className="psc-comparison-stats">
+                                    <span className="psc-comparison-stat">{totalReviews} reviews</span>
+                                    <span className="psc-comparison-stat">{avgConfidenceDisplay} confidence</span>
+                                    <span className="psc-comparison-stat">{topSentiment}</span>
+                                  </div>
+                                </div>
+                                <div className="psc-comparison-divider" />
+                                {comparisonProduct && (
+                                  <div className="psc-comparison-product">
+                                    <div className="psc-comparison-product-name">Compared: {comparisonProduct.name}</div>
+                                    <div className="psc-comparison-stats">
+                                      <span className="psc-comparison-stat">{comparisonSummary?.total_reviews ?? 0} reviews</span>
+                                      <span className="psc-comparison-stat">
+                                        {comparisonSummary?.avg_confidence != null
+                                          ? `${(comparisonSummary.avg_confidence * 100).toFixed(1)}%`
+                                          : "N/A"}
+                                      </span>
+                                      <span className="psc-comparison-stat">
+                                        {comparisonSummary?.total_reviews && comparisonSummary.total_reviews > 0
+                                          ? Object.entries(comparisonSummary.sentiment_distribution ?? {}).reduce(
+                                              (max, [sentiment, count]) => (count > max.count ? { sentiment, count } : max),
+                                              { sentiment: "N/A", count: 0 }
+                                            ).sentiment
+                                          : "N/A"}
+                                      </span>
+                                    </div>
+                                  </div>
+                                )}
+                              </div>
+                            </div>
+                          )}
+                        </div>
+                      </>
+                    ) : (
+                      <div className="psc-empty-state">Failed to load product summary</div>
+                    )
+                  ) : (
+                    <div className="psc-progress-view">
+                      {isLoadingProgress ? (
+                        <div className="psc-empty-state">Loading analysis progress...</div>
+                      ) : analysisProgress ? (
+                        <>
+                          {progressError && (
+                            <div className="psc-inline-error">{progressError}</div>
+                          )}
+                          <div className="psc-progress-row">
+                            <section className="psc-progress-card">
+                              <div className="psc-progress-card-header">
+                                <h3>Data Scraping</h3>
+                                <p>{analysisProgress.scraping.total_sessions} total sessions</p>
+                              </div>
+                              <div className="psc-progress-stats">
+                                <p>
+                                  Last session: {analysisProgress.scraping.last_session
+                                    ? formatDateTime(analysisProgress.scraping.last_session.started_at)
+                                    : "Never"}
+                                </p>
+                                <p>
+                                  Last period: {analysisProgress.scraping.last_period
+                                    ? `${formatDateOnly(analysisProgress.scraping.last_period.start)} → ${formatDateOnly(analysisProgress.scraping.last_period.end)}`
+                                    : "Unknown"}
+                                </p>
+                                <p>
+                                  Posts stored: {analysisProgress.scraping.total_posts} (comments ready: {analysisProgress.scraping.posts_with_comments})
+                                </p>
+                                <p>
+                                  Posts missing comments: {analysisProgress.scraping.posts_missing_comments}
+                                </p>
+                              </div>
+                              {analysisProgress.scraping.posts_missing_comments > 0 && (
+                                <div className="psc-inline-warning">
+                                  {analysisProgress.scraping.posts_missing_comments} posts still need their comments scraped. Trigger a targeted scrape to fill the gaps.
+                                </div>
+                              )}
+                              <div className="psc-session-list">
+                                {analysisProgress.scraping.sessions.length === 0 ? (
+                                  <div className="psc-empty-inline">No sessions yet.</div>
+                                ) : (
+                                  analysisProgress.scraping.sessions.map((session) => (
+                                    <div key={session.id} className="psc-session-row">
+                                      <div className="psc-session-row-date">
+                                        {formatDateOnly(session.started_at)} · {session.time_window || "—"}
+                                      </div>
+                                      <div className={`psc-session-status psc-session-status--${(session.status || "unknown").toLowerCase()}`}>
+                                        {session.status || "unknown"}
+                                      </div>
+                                      <div className="psc-session-row-count">
+                                        {session.total_posts_filtered} posts
+                                      </div>
+                                    </div>
+                                  ))
+                                )}
+                              </div>
+                            </section>
+
+                            <section className="psc-progress-card">
+                              <h3>Start New Scrape Session</h3>
+                              {!showScrapeForm ? (
+                                <button
+                                  className="psc-primary-btn"
+                                  onClick={() => setShowScrapeForm(true)}
+                                >
+                                  Start New Scrape Session
+                                </button>
+                              ) : (
+                                <form className="psc-scrape-form" onSubmit={handleStartScrape}>
+                                  <label className="psc-scrape-label">Month</label>
+                                  <select
+                                    value={scrapeMonth}
+                                    onChange={(e) => setScrapeMonth(e.target.value)}
+                                    disabled={isStartingScrape}
+                                  >
+                                    <option value="">Select month</option>
+                                    {MONTH_OPTIONS.map((option) => (
+                                      <option key={option.value} value={option.value}>
+                                        {option.label}
+                                      </option>
+                                    ))}
+                                  </select>
+                                  <label className="psc-scrape-label">Year</label>
+                                  <input
+                                    type="number"
+                                    min={2010}
+                                    max={new Date().getFullYear() + 1}
+                                    value={scrapeYear}
+                                    onChange={(e) => setScrapeYear(e.target.value)}
+                                    disabled={isStartingScrape}
+                                  />
+                                  <div className="psc-scrape-actions">
+                                    <button
+                                      type="button"
+                                      className="psc-secondary-btn"
+                                      onClick={() => {
+                                        setShowScrapeForm(false);
+                                        setScrapeMonth("");
+                                        setScrapeYear("");
+                                      }}
+                                      disabled={isStartingScrape}
+                                    >
+                                      Cancel
+                                    </button>
+                                    <button
+                                      type="submit"
+                                      className="psc-primary-btn"
+                                      disabled={isStartingScrape}
+                                    >
+                                      {isStartingScrape ? "Starting…" : "Run scrape"}
+                                    </button>
+                                  </div>
+                                </form>
+                              )}
+                            </section>
+
+                            <section className="psc-progress-card">
+                              <div className="psc-progress-card-header">
+                                <h3>Analysis Progress</h3>
+                                <p>
+                                  {analysisProgress.analysis.analyzed} / {analysisProgress.analysis.total_comments} comments
+                                </p>
+                              </div>
+                              <div className="psc-progress-bar">
+                                <div
+                                  className="psc-progress-bar-fill"
+                                  style={{ width: `${analysisPercentComplete}%` }}
+                                />
+                              </div>
+                              <div className="psc-progress-stats">
+                                <p>Pending: {analysisProgress.analysis.pending}</p>
+                                <p>Failed: {analysisProgress.analysis.failed}</p>
+                              </div>
+                              <button
+                                className="psc-primary-btn"
+                                disabled={isRunningBatch || analysisProgress.analysis.pending === 0}
+                                onClick={handleRunAnalysisBatch}
+                              >
+                                {analysisProgress.analysis.pending === 0
+                                  ? "All comments analyzed"
+                                  : isRunningBatch
+                                  ? "Running batch…"
+                                  : "Complete full analysis (batch of 10)"}
+                              </button>
+                            </section>
+                          </div>
+
+                          <section className="psc-progress-card psc-progress-card--insights">
+                            <h3>Notable Signals</h3>
+                            {analysisProgress.insights.top_upvoted ? (
+                              <div className="psc-top-comment">
+                                <p>
+                                  Top upvoted comment ({analysisProgress.insights.top_upvoted.score} upvotes)
+                                  {analysisProgress.insights.top_upvoted.sentiment
+                                    ? ` · ${analysisProgress.insights.top_upvoted.sentiment}`
+                                    : ""}
+                                </p>
+                                <p className="psc-comment-snippet">
+                                  “{analysisProgress.insights.top_upvoted.body}”
+                                </p>
+                              </div>
+                            ) : (
+                              <p>No comments yet for this product.</p>
+                            )}
+
+                            <div className="psc-top-comment-grid">
+                              {analysisProgress.insights.top_positive && (
+                                <div>
+                                  <p className="psc-comment-label">Top Positive</p>
+                                  <p className="psc-comment-snippet">
+                                    “{analysisProgress.insights.top_positive.body}”
+                                  </p>
+                                </div>
+                              )}
+                              {analysisProgress.insights.top_negative && (
+                                <div>
+                                  <p className="psc-comment-label">Top Negative</p>
+                                  <p className="psc-comment-snippet">
+                                    “{analysisProgress.insights.top_negative.body}”
+                                  </p>
                                 </div>
                               )}
                             </div>
-                          </div>
-                        )}
-                      </div>
-                    </>
-                  ) : (
-                    <div className="psc-empty-state">Failed to load product summary</div>
+                          </section>
+                        </>
+                      ) : progressError ? (
+                        <div className="psc-empty-state">{progressError}</div>
+                      ) : (
+                        <div className="psc-empty-state">No progress data yet.</div>
+                      )}
+                    </div>
                   )}
                 </>
               )}

@@ -3,6 +3,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from .routers import products, scrape
 from .db import Base, engine
 from app.routers import analysis  # NEW
+from .routers import analysis_progress
 from .routers import chat
 
 # Create tables
@@ -30,6 +31,7 @@ app.add_middleware(
 app.include_router(products.router)
 app.include_router(scrape.router)
 app.include_router(analysis.router)
+app.include_router(analysis_progress.router)
 app.include_router(chat.router)
 
 @app.get("/health")

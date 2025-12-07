@@ -2,6 +2,8 @@
 
 import uuid
 import json
+import calendar
+import re
 from datetime import datetime
 from typing import List, Literal, Optional
 
@@ -29,6 +31,7 @@ from app.agent.tools import (
     create_product, 
     check_scrape_status, 
     trigger_scrape,
+    scrape_missing_post_comments,
     check_analysis_status,
     trigger_analysis,
     get_product_summary
@@ -56,11 +59,31 @@ YOUR TOOLS (use these for ALL data queries):
 1. run_read_only_sql(query): Execute a SELECT query. Returns JSON rows.
 2. lookup_product(name): Check if a product exists. Returns ID.
 3. check_scrape_status(product_id): Check if posts/comments exist in DB.
-4. trigger_scrape(product_id): Fetch posts/comments from Reddit.
+4. trigger_scrape(product_id, month?, year?, start?, end?, force?): Fetch posts/comments from Reddit. Provide month/year (or explicit start/end ISO timestamps) when the user requests a specific timeframe. Set force=true when bypassing the 24h guard for historical scrapes.
 5. check_analysis_status(product_id): Check how many comments need analysis.
 6. trigger_analysis(product_id): Run analysis on a SMALL BATCH of comments.
-7. create_product(name): Register a new product.
-8. get_product_summary(product_id): Get overall sentiment and complaint summary, plus a few example comments for that product.
+7. scrape_missing_post_comments(product_id, limit?, post_ids?): Fetch comments for existing posts that still have comments_scraped_status pending/failed.
+8. create_product(name): Register a new product.
+9. get_product_summary(product_id): Get overall sentiment and complaint summary, plus a few example comments for that product.
+
+SCRAPE PLAYBOOK (ALWAYS FOLLOW THIS ORDER):
+1. Run check_scrape_status before calling trigger_scrape (unless you already called it in this conversation and nothing changed).
+2. If data was scraped recently, explain the date range, post/comment inventory, and whether any posts still need comments scraped. Only trigger a new scrape if the user insists on a new timeframe (pass month/year or start/end) or the data is stale.
+3. After a successful scrape, report how many posts/comments were added and whether any posts still lack comments.
+4. If posts_missing_comments > 0, call scrape_missing_post_comments before suggesting a new scrape. Describe how many posts still need comment coverage and confirm once the backfill completes.
+5. When scraping yields no new posts (and no comment gaps remain), offer to analyze existing comments or scrape a different timeframe.
+
+FOLLOW-UP ANALYSIS FLOW:
+- After scraping (or when the user asks "what next"), check whether all posts have comments; if they do, call check_analysis_status to see if more analysis batches are needed.
+- If posts still lack comments, run scrape_missing_post_comments before offering analysis or insights.
+- If all comments are analyzed, offer a get_product_summary instead of re-running analysis.
+
+CUSTOM SCRAPE WINDOWS:
+- If the user asks for "October 2025" (or any specific month/year), call trigger_scrape with those values.
+- Include a descriptive time_window label (e.g., "October 2025") plus month and year integers in the args.
+- Historical scrapes require force=true so the 24h freshness check does not skip them.
+- For broader periods (e.g., "all of 2024"), pass explicit ISO timestamps via start/end spanning that entire range.
+- Example JSON: {{"tool": "trigger_scrape", "args": {{"product_id": 0, "month": 10, "year": 2025, "time_window": "October 2025", "force": true}}}}
 
 ═══════════════════════════════════════════════════════════════
 THE GOLDEN RULE:
@@ -363,6 +386,7 @@ def normalize_tool_args_with_context(
     product_tools = {
         "check_scrape_status",
         "trigger_scrape",
+        "scrape_missing_post_comments",
         "check_analysis_status",
         "trigger_analysis",
         "get_product_summary",
@@ -415,7 +439,77 @@ def execute_tool_call(tool_name: str, args: dict, db: Session) -> str:
         elif tool_name == "check_scrape_status":
             return check_scrape_status(db, int(args.get("product_id", 0)))
         elif tool_name == "trigger_scrape":
-            return trigger_scrape(db, int(args.get("product_id", 0)))
+            start_arg = args.get("start")
+            end_arg = args.get("end")
+            start_dt = None
+            end_dt = None
+
+            if isinstance(start_arg, str) and start_arg:
+                try:
+                    start_dt = datetime.fromisoformat(start_arg)
+                except ValueError:
+                    start_dt = None
+
+            if isinstance(end_arg, str) and end_arg:
+                try:
+                    end_dt = datetime.fromisoformat(end_arg)
+                except ValueError:
+                    end_dt = None
+
+            month_arg = args.get("month")
+            year_arg = args.get("year")
+
+            month_val: int | None = None
+            if month_arg is not None:
+                try:
+                    month_val = int(month_arg)
+                except (TypeError, ValueError):
+                    month_val = None
+
+            year_val: int | None = None
+            if year_arg is not None:
+                try:
+                    year_val = int(year_arg)
+                except (TypeError, ValueError):
+                    year_val = None
+
+            force_arg = args.get("force", False)
+            if isinstance(force_arg, str):
+                force_flag = force_arg.lower() in {"1", "true", "yes"}
+            else:
+                force_flag = bool(force_arg)
+
+            return trigger_scrape(
+                db,
+                int(args.get("product_id", 0)),
+                start=start_dt,
+                end=end_dt,
+                time_window=args.get("time_window"),
+                month=month_val,
+                year=year_val,
+                force=force_flag,
+            )
+        elif tool_name == "scrape_missing_post_comments":
+            limit_arg = args.get("limit")
+            try:
+                limit_val = int(limit_arg) if limit_arg is not None else None
+            except (TypeError, ValueError):
+                limit_val = None
+
+            post_ids_arg = args.get("post_ids")
+            post_ids_list: list[int] | None = None
+            if isinstance(post_ids_arg, list):
+                try:
+                    post_ids_list = [int(pid) for pid in post_ids_arg]
+                except (TypeError, ValueError):
+                    post_ids_list = None
+
+            return scrape_missing_post_comments(
+                db,
+                int(args.get("product_id", 0)),
+                limit=limit_val,
+                post_ids=post_ids_list,
+            )
         elif tool_name == "check_analysis_status":
             return check_analysis_status(db, int(args.get("product_id", 0)))
         elif tool_name == "trigger_analysis":
@@ -484,165 +578,282 @@ def chat_message(request: ChatRequest, db: Session = Depends(get_db)):
     user_msg_lower = request.message.lower().strip()
     forced_tool_call: dict | None = None
 
-    # 0) Explicit summary / sentiment / complaints queries → FORCE get_product_summary
-    summary_phrases = [
-        "analysis summary",
-        "sentiment summary",
-        "summary of the analysis",
-        "summary of reviews",
-        "summary of the reviews",
-        "overall sentiment",
-        "what do people think",
-        "top complaints",
-        "complaint categories",
-        "complaints summary",
-        "insights summary",
-        "insights on",
-        "get insights",
-        "insight on",
-        "show insights",
-        "what insights",
-        "visualization",
-        "visualizations",
-        "visualisation",
-        "visualisations",
-        "visualize",
-        "visualise",
-        "show me charts",
-        "show charts",
-        "chart for",
-        "charts for",
-        "graph for",
-        "graphs for",
-    ]
-    wants_summary = any(phrase in user_msg_lower for phrase in summary_phrases)
+    # Detect explicit month/year scraping requests (e.g., "scrape October 2025")
+    month_keyword_map: dict[str, int] = {}
+    for idx, name in enumerate(calendar.month_name):
+        if idx == 0:
+            continue
+        month_keyword_map[name.lower()] = idx
+    for idx, abbr in enumerate(calendar.month_abbr):
+        if idx == 0:
+            continue
+        month_keyword_map[abbr.lower()] = idx
+    month_keyword_map["sept"] = 9  # common variant
 
-    if wants_summary and current_product_id:
+    detected_month_num: int | None = None
+    detected_month_label: str | None = None
+    for keyword, idx in month_keyword_map.items():
+        if re.search(rf"\b{re.escape(keyword)}\b", user_msg_lower):
+            detected_month_num = idx
+            detected_month_label = calendar.month_name[idx]
+            break
+
+    detected_year: int | None = None
+    year_match = re.search(r"(20\d{2})", user_msg_lower)
+    if year_match:
+        detected_year = int(year_match.group(1))
+
+    scrape_keywords = [
+        "scrape",
+        "scraping",
+        "rescrape",
+        "fetch",
+        "pull",
+        "collect",
+        "gather",
+        "pull data",
+        "fetch data",
+        "scrape data",
+        "get data",
+    ]
+    wants_custom_month_scrape = (
+        detected_month_num is not None
+        and any(keyword in user_msg_lower for keyword in scrape_keywords)
+    )
+
+    if (
+        wants_custom_month_scrape
+        and current_product_id is not None
+        and detected_month_num is not None
+        and detected_month_label is not None
+    ):
+        if detected_year is None:
+            now_dt = datetime.utcnow()
+            detected_year = now_dt.year
+            if detected_month_num > now_dt.month:
+                detected_year -= 1
+
         forced_tool_call = {
-            "tool": "get_product_summary",
+            "tool": "trigger_scrape",
+            "args": {
+                "product_id": current_product_id,
+                "month": detected_month_num,
+                "year": detected_year,
+                "time_window": f"{detected_month_label} {detected_year}",
+                "force": True,
+            },
+        }
+
+        print(
+            "   [ENFORCED] Custom month scrape detected. "
+            f"Forcing trigger_scrape for {detected_month_label} {detected_year}"
+        )
+
+    comment_scrape_keywords = [
+        "scrape the comments",
+        "scrape comments",
+        "fetch the comments",
+        "pull comments",
+        "gather comments",
+        "comments that are missing",
+        "missing comments",
+    ]
+    wants_comment_scrape = any(phrase in user_msg_lower for phrase in comment_scrape_keywords)
+    comment_limit = None
+    limit_match = re.search(r"(\d+)\s+(?:post|posts)", user_msg_lower)
+    if limit_match:
+        try:
+            comment_limit = int(limit_match.group(1))
+        except ValueError:
+            comment_limit = None
+
+    if wants_comment_scrape and current_product_id and forced_tool_call is None:
+        forced_tool_call = {
+            "tool": "scrape_missing_post_comments",
+            "args": {"product_id": current_product_id, "limit": comment_limit},
+        }
+        print(
+            "   [ENFORCED] Comment backfill request detected. "
+            f"Scraping comments for up to {comment_limit or 'all pending'} posts."
+        )
+
+    wants_general_scrape = (
+        "scrape" in user_msg_lower
+        and not wants_custom_month_scrape
+        and not wants_comment_scrape
+        and forced_tool_call is None
+    )
+
+    if wants_general_scrape and current_product_id:
+        forced_tool_call = {
+            "tool": "check_scrape_status",
             "args": {"product_id": current_product_id},
         }
         print(
-            f"   [ENFORCED] Summary query detected. "
-            f"Forcing get_product_summary for product_id {current_product_id}"
+            "   [ENFORCED] General scrape request detected. "
+            "Checking scrape status before any new scrape."
         )
 
-    else:
-        # 1) Explicit analysis status queries → FORCE check_analysis_status
-        check_phrases = [
-            "check analysis",
-            "check the analysis",
-            "analysis status",
-            "check status",
-            "have analysis",
-            "any analysis",
-            "do we have analysis",
-            "is there analysis",
+    if not forced_tool_call:
+        # 0) Explicit summary / sentiment / complaints queries → FORCE get_product_summary
+        summary_phrases = [
+            "analysis summary",
+            "sentiment summary",
+            "summary of the analysis",
+            "summary of reviews",
+            "summary of the reviews",
+            "overall sentiment",
+            "what do people think",
+            "top complaints",
+            "complaint categories",
+            "complaints summary",
+            "insights summary",
+            "insights on",
+            "get insights",
+            "insight on",
+            "show insights",
+            "what insights",
+            "visualization",
+            "visualizations",
+            "visualisation",
+            "visualisations",
+            "visualize",
+            "visualise",
+            "show me charts",
+            "show charts",
+            "chart for",
+            "charts for",
+            "graph for",
+            "graphs for",
         ]
-        wants_analysis_check = any(phrase in user_msg_lower for phrase in check_phrases)
+        wants_summary = any(phrase in user_msg_lower for phrase in summary_phrases)
 
-        if wants_analysis_check and current_product_id:
+        if wants_summary and current_product_id:
             forced_tool_call = {
-                "tool": "check_analysis_status",
+                "tool": "get_product_summary",
                 "args": {"product_id": current_product_id},
             }
             print(
-                f"   [ENFORCED] Analysis query detected. "
-                f"Forcing check_analysis_status for product_id {current_product_id}"
+                f"   [ENFORCED] Summary query detected. "
+                f"Forcing get_product_summary for product_id {current_product_id}"
             )
 
         else:
-            # 2) Affirmative follow-up: "yes/ok/continue"
-            affirmative_words = ["yes", "ok", "sure", "do it", "proceed", "continue", "go ahead", "start", "yes please"]
-            is_affirmative = any(word in user_msg_lower for word in affirmative_words)
+            # 1) Explicit analysis status queries → FORCE check_analysis_status
+            check_phrases = [
+                "check analysis",
+                "check the analysis",
+                "analysis status",
+                "check status",
+                "have analysis",
+                "any analysis",
+                "do we have analysis",
+                "is there analysis",
+            ]
+            wants_analysis_check = any(phrase in user_msg_lower for phrase in check_phrases)
 
-            if is_affirmative and current_product_id:
-                # Look at the last assistant message to decide WHICH tool to trigger
-                last_assistant_msg = None
-                for msg in reversed(history_records):
-                    if str(msg.role) == "assistant":
-                        last_assistant_msg = str(msg.content).lower()
-                        break
+            if wants_analysis_check and current_product_id:
+                forced_tool_call = {
+                    "tool": "check_analysis_status",
+                    "args": {"product_id": current_product_id},
+                }
+                print(
+                    f"   [ENFORCED] Analysis query detected. "
+                    f"Forcing check_analysis_status for product_id {current_product_id}"
+                )
 
-                if not last_assistant_msg:
-                    pass  # nothing to enforce
-                else:
-                    mentions_scrape = any(
-                        kw in last_assistant_msg
-                        for kw in ["scrape",
-                        "scraping",
-                        "reddit",
-                        "fetching the posts",
-                        "fetch the posts",
-                        "fetching posts",
-                        "fetch posts",
-                        "fetching the comments",
-                        "fetch the comments",
-                        "posts and comments",
-                        "fetching and analyzing",
-                        "fetch and analyze",
-                        "fetching the posts and comments",]
-                    )
-                    mentions_analysis = any(
-                        kw in last_assistant_msg
-                        for kw in ["analyze", "analyz", "analysis", "pending", "batch"]
-                    )
-                    mentions_no_data = any(
-                        kw in last_assistant_msg
-                        for kw in ["no comments", "no data", "no analysis", "none to analyze", "do not"]
-                    )
-                    # NEW: Look for summary / sentiment / complaint / visualization wording
-                    mentions_summary = any(
-                        kw in last_assistant_msg
-                        for kw in ["sentiment", "complaint", "summary", "insights", "visualizations", "visualization", "charts", "chart", "graphs", "graph"]
-                    )
+            else:
+                # 2) Affirmative follow-up: "yes/ok/continue"
+                affirmative_words = ["yes", "ok", "sure", "do it", "proceed", "continue", "go ahead", "start", "yes please"]
+                is_affirmative = any(word in user_msg_lower for word in affirmative_words)
 
-                    # CASE 0: User is responding "yes" to a SENTIMENT/COMPLAINT SUMMARY offer
-                    if mentions_summary:
-                        forced_tool_call = {
-                            "tool": "get_product_summary",
-                            "args": {"product_id": current_product_id},
-                        }
-                        print(
-                            f"   [ENFORCED] Affirmative after summary offer. "
-                            f"Forcing get_product_summary for product_id {current_product_id}"
+                if is_affirmative and current_product_id:
+                    # Look at the last assistant message to decide WHICH tool to trigger
+                    last_assistant_msg = None
+                    for msg in reversed(history_records):
+                        if str(msg.role) == "assistant":
+                            last_assistant_msg = str(msg.content).lower()
+                            break
+
+                    if not last_assistant_msg:
+                        pass  # nothing to enforce
+                    else:
+                        mentions_scrape = any(
+                            kw in last_assistant_msg
+                            for kw in ["scrape",
+                            "scraping",
+                            "reddit",
+                            "fetching the posts",
+                            "fetch the posts",
+                            "fetching posts",
+                            "fetch posts",
+                            "fetching the comments",
+                            "fetch the comments",
+                            "posts and comments",
+                            "fetching and analyzing",
+                            "fetch and analyze",
+                            "fetching the posts and comments",]
+                        )
+                        mentions_analysis = any(
+                            kw in last_assistant_msg
+                            for kw in ["analyze", "analyz", "analysis", "pending", "batch"]
+                        )
+                        mentions_no_data = any(
+                            kw in last_assistant_msg
+                            for kw in ["no comments", "no data", "no analysis", "none to analyze", "do not"]
+                        )
+                        # NEW: Look for summary / sentiment / complaint / visualization wording
+                        mentions_summary = any(
+                            kw in last_assistant_msg
+                            for kw in ["sentiment", "complaint", "summary", "insights", "visualizations", "visualization", "charts", "chart", "graphs", "graph"]
                         )
 
-                    # CASE 1: Last message says we have NO DATA and suggests scraping
-                    # e.g. "There are no comments... Should I scrape from Reddit?"
-                    elif mentions_scrape and mentions_no_data:
-                        forced_tool_call = {
-                            "tool": "trigger_scrape",
-                            "args": {"product_id": current_product_id},
-                        }
-                        print(
-                            f"   [ENFORCED] Affirmative after 'no data -> scrape' suggestion. "
-                            f"Forcing trigger_scrape for product_id {current_product_id}"
-                        )
+                        # CASE 0: User is responding "yes" to a SENTIMENT/COMPLAINT SUMMARY offer
+                        if mentions_summary:
+                            forced_tool_call = {
+                                "tool": "get_product_summary",
+                                "args": {"product_id": current_product_id},
+                            }
+                            print(
+                                f"   [ENFORCED] Affirmative after summary offer. "
+                                f"Forcing get_product_summary for product_id {current_product_id}"
+                            )
 
-                    # CASE 2: Last message talks about ANALYZING comments
-                    # e.g. "We scraped X posts... should I analyze the comments?"
-                    elif mentions_analysis:
-                        forced_tool_call = {
-                            "tool": "trigger_analysis",
-                            "args": {"product_id": current_product_id},
-                        }
-                        print(
-                            f"   [ENFORCED] Affirmative after analysis suggestion. "
-                            f"Forcing trigger_analysis for product_id {current_product_id}"
-                        )
+                        # CASE 1: Last message says we have NO DATA and suggests scraping
+                        # e.g. "There are no comments... Should I scrape from Reddit?"
+                        elif mentions_scrape and mentions_no_data:
+                            forced_tool_call = {
+                                "tool": "trigger_scrape",
+                                "args": {"product_id": current_product_id},
+                            }
+                            print(
+                                f"   [ENFORCED] Affirmative after 'no data -> scrape' suggestion. "
+                                f"Forcing trigger_scrape for product_id {current_product_id}"
+                            )
 
-                    # CASE 3: Only scraping is mentioned (no analysis wording)
-                    # e.g. "Should I scrape Reddit for this product?"
-                    elif mentions_scrape:
-                        forced_tool_call = {
-                            "tool": "trigger_scrape",
-                            "args": {"product_id": current_product_id},
-                        }
-                        print(
-                            f"   [ENFORCED] Affirmative after scrape suggestion. "
-                            f"Forcing trigger_scrape for product_id {current_product_id}"
-                        )
+                        # CASE 2: Last message talks about ANALYZING comments
+                        # e.g. "We scraped X posts... should I analyze the comments?"
+                        elif mentions_analysis:
+                            forced_tool_call = {
+                                "tool": "trigger_analysis",
+                                "args": {"product_id": current_product_id},
+                            }
+                            print(
+                                f"   [ENFORCED] Affirmative after analysis suggestion. "
+                                f"Forcing trigger_analysis for product_id {current_product_id}"
+                            )
+
+                        # CASE 3: Only scraping is mentioned (no analysis wording)
+                        # e.g. "Should I scrape Reddit for this product?"
+                        elif mentions_scrape:
+                            forced_tool_call = {
+                                "tool": "trigger_scrape",
+                                "args": {"product_id": current_product_id},
+                            }
+                            print(
+                                f"   [ENFORCED] Affirmative after scrape suggestion. "
+                                f"Forcing trigger_scrape for product_id {current_product_id}"
+                            )
     
     print(f"--- STARTING AGENT LOOP (User: {request.message}) ---")
 

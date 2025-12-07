@@ -1,9 +1,13 @@
+from __future__ import annotations
+
 # Backend/app/agent/tools.py
 
 import json
 import difflib
 import time
+import calendar
 from datetime import datetime, timedelta
+from typing import Any
 from sqlalchemy import text, func, case
 from sqlalchemy.orm import Session
 from app.models import Product, ScrapeSession, Post, Comment, CommentAnalysis
@@ -65,8 +69,9 @@ def create_product(db: Session, name: str, category: str = "General") -> str:
 
 def check_scrape_status(db: Session, product_id: int) -> str:
     """Checks inventory and freshness."""
-    post_count = db.query(Post).filter(Post.product_id == product_id).count()
-    comment_count = db.query(Comment).join(Post).filter(Post.product_id == product_id).count()
+    snapshot = _inventory_snapshot(db, product_id)
+    post_count = snapshot["posts"]
+    comment_count = snapshot["comments"]
     
     session = db.query(ScrapeSession).filter(
         ScrapeSession.product_id == product_id, 
@@ -87,54 +92,212 @@ def check_scrape_status(db: Session, product_id: int) -> str:
     return json.dumps({
         "product_id": product_id,
         "inventory": {"posts": post_count, "comments": comment_count},
+        "posts_missing_comments": snapshot["posts_missing_comments"],
         "last_scrape": last_scrape_msg,
         "data_coverage": data_range,
         "advice": "Fresh" if days_since < 7 else "Stale"
     })
 
-def trigger_scrape(db: Session, product_id: int) -> str:
-    """
-    DEEP SCRAPE: Fetches Posts AND immediately fetches Comments for them.
-    """
+
+def _inventory_snapshot(db: Session, product_id: int) -> dict[str, int]:
+    posts_total = db.query(Post).filter(Post.product_id == product_id).count()
+    comments_total = (
+        db.query(Comment)
+        .join(Post, Comment.post_id == Post.id)
+        .filter(Post.product_id == product_id)
+        .count()
+    )
+    posts_missing_comments = db.query(Post).filter(
+        Post.product_id == product_id,
+        Post.comments_scraped_status != "done",
+    ).count()
+    return {
+        "posts": posts_total,
+        "comments": comments_total,
+        "posts_missing_comments": posts_missing_comments,
+    }
+
+
+def _scrape_comments_for_post(db: Session, post: Post) -> dict[str, Any]:
+    """Fetch and persist comments for a single post."""
+
+    post_id = int(post.id)  # type: ignore[arg-type]
+    reddit_id = str(post.reddit_id or "")
+
+    if not reddit_id:
+        setattr(post, "comments_scraped_status", "failed")
+        db.commit()
+        return {
+            "post_id": post_id,
+            "status": "failed",
+            "new_comments_added": 0,
+            "error": "Post missing reddit_id",
+        }
+
+    setattr(post, "comments_scraped_status", "in_progress")
+    db.commit()
+
+    try:
+        # Respect Reddit rate limits
+        time.sleep(2)
+        raw_comments = scrape_comments_for_reddit_post(reddit_id)
+    except Exception as exc:  # pragma: no cover - network errors
+        setattr(post, "comments_scraped_status", "failed")
+        db.commit()
+        return {
+            "post_id": post_id,
+            "status": "failed",
+            "new_comments_added": 0,
+            "error": str(exc),
+        }
+
+    new_comments = 0
+    for c in raw_comments:
+        comment_reddit_id = c.get("reddit_id")
+        if not comment_reddit_id:
+            continue
+
+        exists = (
+            db.query(Comment)
+            .filter(Comment.reddit_comment_id == comment_reddit_id)
+            .first()
+        )
+        if exists:
+            continue
+
+        created_utc = c.get("created_utc")
+        created_at = None
+        if created_utc is not None:
+            try:
+                created_at = datetime.utcfromtimestamp(float(created_utc))
+            except (TypeError, ValueError):
+                created_at = None
+
+        new_comment = Comment(
+            reddit_comment_id=comment_reddit_id,
+            post_id=post_id,
+            parent_comment_id=c.get("parent_id"),
+            body=c.get("body", ""),
+            upvotes=c.get("score", 0),
+            created_at=created_at,
+            raw_json=json.dumps(c.get("raw", {})),
+            comment_analysis_status="pending",
+        )
+        db.add(new_comment)
+        new_comments += 1
+
+    db.commit()
+
+    new_status = "done" if new_comments > 0 else "no_comments"
+    setattr(post, "comments_scraped_status", new_status)
+    db.commit()
+
+    return {
+        "post_id": post_id,
+        "status": new_status,
+        "new_comments_added": new_comments,
+        "reddit_id": reddit_id,
+    }
+
+def trigger_scrape(
+    db: Session,
+    product_id: int,
+    *,
+    start: datetime | None = None,
+    end: datetime | None = None,
+    time_window: str | None = None,
+    month: int | None = None,
+    year: int | None = None,
+    force: bool = False,
+) -> str:
+    """Fetch posts/comments for a product, with optional custom date ranges."""
+
     product = db.query(Product).filter(Product.id == product_id).first()
     if not product:
         return json.dumps({"error": "Product not found"})
 
-    # 1. Freshness Check (24h)
-    last_session = db.query(ScrapeSession).filter(
-        ScrapeSession.product_id == product_id, ScrapeSession.status == "success"
-    ).order_by(ScrapeSession.started_at.desc()).first()
-    
-    if last_session is not None and last_session.started_at is not None:  # type: ignore
-        if (datetime.utcnow() - last_session.started_at).total_seconds() < 86400:
-            return json.dumps({"status": "skipped", "message": "Already scraped <24h ago."})
+    now = datetime.utcnow()
+    custom_range = False
+    range_start = start
+    range_end = end
+    range_label = time_window
+
+    if range_start and range_end:
+        custom_range = True
+    elif month and year:
+        try:
+            range_start = datetime(int(year), int(month), 1)
+            last_day = calendar.monthrange(int(year), int(month))[1]
+            range_end = datetime(int(year), int(month), last_day, 23, 59, 59)
+            custom_range = True
+            if not range_label:
+                range_label = f"{calendar.month_name[int(month)]} {year}"
+        except ValueError:
+            return json.dumps({"error": "Invalid month/year for scraping."})
+
+    if range_start is None or range_end is None:
+        range_start = now - timedelta(days=30)
+        range_end = now
+
+    if range_end < range_start:
+        return json.dumps({"error": "Invalid date range: end precedes start."})
+
+    if custom_range and not range_label:
+        range_label = "custom-range"
+
+    if not range_label:
+        range_label = "month"
+
+    if custom_range:
+        force = True
+
+    # 1. Freshness Check (24h) unless forced/custom
+    if not force:
+        last_session = db.query(ScrapeSession).filter(
+            ScrapeSession.product_id == product_id, ScrapeSession.status == "success"
+        ).order_by(ScrapeSession.started_at.desc()).first()
+
+        if last_session is not None and last_session.started_at is not None:  # type: ignore
+            if (now - last_session.started_at).total_seconds() < 86400:
+                return json.dumps(
+                    {
+                        "status": "skipped",
+                        "message": "Already scraped <24h ago.",
+                        "requested_range": {
+                            "start": range_start.isoformat(),
+                            "end": range_end.isoformat(),
+                        },
+                        "time_window": range_label,
+                        "inventory_snapshot": _inventory_snapshot(db, product_id),
+                    }
+                )
 
     # 2. Start Session
-    now = datetime.utcnow()
     scrape_sess = ScrapeSession(
-        product_id=product.id, 
-        status="running", 
-        time_window="month",
+        product_id=product.id,
+        status="running",
+        time_window=range_label,
         started_at=now,
-        data_range_start=now - timedelta(days=30),
-        data_range_end=now
+        data_range_start=range_start,
+        data_range_end=range_end,
     )
     db.add(scrape_sess)
     db.commit()
-    
+
     try:
         # 3. Scrape Posts
         product_name_str = str(product.name)
-        result = scrape_reddit_for_product(product_name_str)
+        result = scrape_reddit_for_product(product_name_str, range_start, range_end)
         posts_data = result.get("posts", [])
-        
+
         new_posts_count = 0
         new_comments_count = 0
-        
+
         # 4. Save Posts & Fetch Comments
         for p in posts_data:
-            if not p.get("reddit_id"): continue
-            
+            if not p.get("reddit_id"):
+                continue
+
             exists = db.query(Post).filter(Post.reddit_id == p["reddit_id"]).first()
             if not exists:
                 created_at = None
@@ -149,57 +312,115 @@ def trigger_scrape(db: Session, product_id: int) -> str:
                     upvotes=p.get("score", 0),
                     comments_count=p.get("num_comments", 0),
                     created_at=created_at,
-                    raw_json=json.dumps(p)
+                    raw_json=json.dumps(p),
+                    comments_scraped_status="pending",
                 )
                 db.add(new_post)
-                db.commit() # Commit post so we can link comments
+                db.commit()  # Commit post so we can link comments
+                db.refresh(new_post)
                 new_posts_count += 1
-                
-                # --- AUTO-FETCH COMMENTS FOR NEW POST ---
-                # Only fetch if the post has comments
-                if p.get("num_comments", 0) > 0:
-                    # CRITICAL: Add delay to avoid Reddit rate-limiting (bot detection)
-                    time.sleep(2)
-                    raw_comments = scrape_comments_for_reddit_post(p["reddit_id"])
-                    for c in raw_comments:
-                        # Basic dedupe
-                        if not db.query(Comment).filter(Comment.reddit_comment_id == c["reddit_id"]).first():
-                            c_created = None
-                            created_utc = c.get("created_utc")
-                            if created_utc is not None:
-                                c_created = datetime.utcfromtimestamp(float(created_utc))
-                                
-                            new_comment = Comment(
-                                reddit_comment_id=c["reddit_id"],
-                                post_id=new_post.id,
-                                parent_comment_id=c.get("parent_id"),
-                                body=c.get("body", ""),
-                                upvotes=c.get("score", 0),
-                                created_at=c_created,
-                                raw_json=json.dumps(c.get("raw", {})),
-                                comment_analysis_status="pending"
-                            )
-                            db.add(new_comment)
-                            new_comments_count += 1
-                    db.commit() # Commit comments for this post
 
-        scrape_sess.status = "success" # type: ignore
-        scrape_sess.total_posts_filtered = new_posts_count # type: ignore
-        scrape_sess.finished_at = datetime.utcnow() # type: ignore
+                # --- AUTO-FETCH COMMENTS FOR NEW POST ---
+                if p.get("num_comments", 0) > 0:
+                    result = _scrape_comments_for_post(db, new_post)
+                    new_comments_count += int(result.get("new_comments_added", 0))
+                else:
+                    setattr(new_post, "comments_scraped_status", "no_comments")
+                    db.commit()
+            else:
+                # If the post already existed, ensure its comment status is accurate.
+                if str(exists.comments_scraped_status or "pending") != "done":
+                    has_comments = db.query(Comment.id).filter(Comment.post_id == exists.id).first()
+                    if has_comments:
+                        setattr(exists, "comments_scraped_status", "done")
+                        db.commit()
+
+        scrape_sess.status = "success"  # type: ignore
+        scrape_sess.total_posts_filtered = new_posts_count  # type: ignore
+        scrape_sess.finished_at = datetime.utcnow()  # type: ignore
         db.commit()
-        
-        return json.dumps({
-            "status": "success", 
-            "posts_added": new_posts_count, 
-            "comments_added": new_comments_count,
-            "message": f"Scraped {new_posts_count} posts and {new_comments_count} comments. Data covers {scrape_sess.data_range_start} to {scrape_sess.data_range_end}."
-        }, default=str)
-        
+
+        return json.dumps(
+            {
+                "status": "success",
+                "posts_added": new_posts_count,
+                "comments_added": new_comments_count,
+                "time_window": range_label,
+                "data_range": {
+                    "start": range_start.isoformat(),
+                    "end": range_end.isoformat(),
+                },
+                "inventory_snapshot": _inventory_snapshot(db, product_id),
+                "message": f"Scraped {new_posts_count} posts and {new_comments_count} comments. Data covers {range_start} to {range_end}.",
+            },
+            default=str,
+        )
+
     except Exception as e:
-        scrape_sess.status = "failed" # type: ignore
-        scrape_sess.error_message = str(e) # type: ignore
+        scrape_sess.status = "failed"  # type: ignore
+        scrape_sess.error_message = str(e)  # type: ignore
         db.commit()
         return json.dumps({"error": f"Scrape failed: {str(e)}"})
+
+
+def scrape_missing_post_comments(
+    db: Session,
+    product_id: int,
+    *,
+    limit: int | None = 5,
+    post_ids: list[int] | None = None,
+) -> str:
+    """Backfill comments for posts that still have pending/failed statuses."""
+
+    product = db.query(Product).filter(Product.id == product_id).first()
+    if not product:
+        return json.dumps({"error": "Product not found"})
+
+    posts_query = db.query(Post).filter(Post.product_id == product_id)
+
+    if post_ids:
+        posts_query = posts_query.filter(Post.id.in_(post_ids))
+    else:
+        posts_query = posts_query.filter(
+            Post.comments_scraped_status.notin_(["done", "no_comments"])
+        )
+
+    posts_query = posts_query.order_by(Post.created_at.asc())
+
+    if limit and limit > 0:
+        posts_query = posts_query.limit(limit)
+
+    posts = posts_query.all()
+
+    if not posts:
+        return json.dumps(
+            {
+                "status": "no_pending_posts",
+                "message": "No posts require comment scraping.",
+                "inventory_snapshot": _inventory_snapshot(db, product_id),
+            }
+        )
+
+    per_post_results: list[dict[str, Any]] = []
+    total_new_comments = 0
+
+    for post in posts:
+        result = _scrape_comments_for_post(db, post)
+        per_post_results.append(result)
+        total_new_comments += int(result.get("new_comments_added", 0))
+
+    snapshot = _inventory_snapshot(db, product_id)
+
+    return json.dumps(
+        {
+            "status": "completed",
+            "posts_processed": len(posts),
+            "new_comments_added": total_new_comments,
+            "details": per_post_results,
+            "inventory_snapshot": snapshot,
+        },
+        default=str,
+    )
 
 # ---------------------------------------------------------
 # 3. Analysis Tools
