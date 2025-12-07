@@ -1,7 +1,11 @@
 import requests
+import time
 from typing import List, Dict, Any
 
 REDDIT_BASE_URL = "https://www.reddit.com"
+# IMPORTANT: Reddit blocks requests with placeholder User-Agents
+# Using a descriptive identifier to avoid being flagged as a bot
+REDDIT_USER_AGENT = "ProductSentimentCloud/0.1 (by MdInaam; legitimate research use-case)"
 
 
 def _flatten_comments(children: List[Dict[str, Any]], result: List[Dict[str, Any]], parent_id: str | None = None):
@@ -47,7 +51,7 @@ def scrape_comments_for_reddit_post(reddit_id: str) -> List[Dict[str, Any]]:
     """
     url = f"{REDDIT_BASE_URL}/comments/{reddit_id}.json"
     headers = {
-        "User-Agent": "ProductSentimentCloud/0.1 (by u/your_username)",
+        "User-Agent": REDDIT_USER_AGENT,
     }
 
     resp = requests.get(url, headers=headers, timeout=10)

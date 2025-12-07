@@ -1,9 +1,8 @@
-from datetime import datetime
+# Backend/app/routers/scrape.py
+
 import json
+from datetime import datetime, timedelta
 from typing import Any, Dict
-# pyright: reportAttributeAccessIssue=false
-from ..models.comment import Comment
-from ..scrapers.scrape_comments import scrape_comments_for_reddit_post
 
 from fastapi import APIRouter, Depends, HTTPException
 from sqlalchemy.orm import Session
@@ -11,8 +10,10 @@ from sqlalchemy.orm import Session
 from ..db import get_db
 from ..models.product import Product
 from ..models.post import Post
+from ..models.comment import Comment
 from ..models.scrape_session import ScrapeSession
 from ..scrapers.scrape_posts import scrape_reddit_for_product
+from ..scrapers.scrape_comments import scrape_comments_for_reddit_post
 
 router = APIRouter(prefix="/scrape", tags=["Scraping"])
 
@@ -80,11 +81,25 @@ def scrape_product(product_id: int, db: Session = Depends(get_db)) -> Dict[str, 
 
         db.commit()
 
-        # 5) Update session as success
-        session.total_posts_fetched = total_found
-        session.total_posts_filtered = filtered_count
-        session.finished_at = datetime.utcnow()
-        session.status = "success"
+        # 5) Update session as success AND SET DATA RANGES
+        now = datetime.utcnow()
+        session.finished_at = now  # type: ignore
+        session.status = "success"  # type: ignore
+        session.total_posts_fetched = total_found  # type: ignore
+        session.total_posts_filtered = filtered_count  # type: ignore
+        
+        # --- NEW: Calculate Data Range ---
+        # Since we asked Reddit for "t=month", we assume coverage is approx last 30 days
+        session.data_range_end = now  # type: ignore
+        if time_window == "month":
+            session.data_range_start = now - timedelta(days=30)  # type: ignore
+        elif time_window == "week":
+            session.data_range_start = now - timedelta(days=7)  # type: ignore
+        elif time_window == "year":
+            session.data_range_start = now - timedelta(days=365)  # type: ignore
+        else:
+            session.data_range_start = now  # type: ignore
+
         db.commit()
 
         return {
@@ -92,6 +107,10 @@ def scrape_product(product_id: int, db: Session = Depends(get_db)) -> Dict[str, 
             "product_name": product.name,
             "scrape_session_id": session.id,
             "time_window": time_window,
+            "data_range": {
+                "start": str(session.data_range_start),
+                "end": str(session.data_range_end)
+            },
             "total_found": total_found,
             "filtered_count": filtered_count,
             "inserted_posts": created_count,
@@ -99,12 +118,11 @@ def scrape_product(product_id: int, db: Session = Depends(get_db)) -> Dict[str, 
 
     except Exception as e:
         # 6) Mark session failed if something blows up
-        session.status = "failed"
-        session.error_message = str(e)
-        session.finished_at = datetime.utcnow()
+        session.status = "failed"  # type: ignore
+        session.error_message = str(e)  # type: ignore
+        session.finished_at = datetime.utcnow()  # type: ignore
         db.commit()
         raise HTTPException(status_code=500, detail="Scrape failed")
-
 
 
 @router.post("/post/{post_id}/comments")
@@ -114,16 +132,16 @@ def scrape_post_comments(post_id: int, db: Session = Depends(get_db)) -> Dict[st
     if not post:
         raise HTTPException(status_code=404, detail="Post not found")
 
-    if not post.reddit_id: # pyright: ignore[reportGeneralTypeIssues]
+    if not post.reddit_id:  # type: ignore
         raise HTTPException(status_code=400, detail="Post has no reddit_id")
 
     # mark status as in_progress
-    post.comments_scraped_status = "in_progress"
+    post.comments_scraped_status = "in_progress"  # type: ignore
     db.commit()
 
     try:
         # 2) Call Reddit comments scraper
-        raw_comments = scrape_comments_for_reddit_post(post.reddit_id) # pyright: ignore[reportArgumentType]
+        raw_comments = scrape_comments_for_reddit_post(str(post.reddit_id))  # type: ignore 
 
         created_count = 0
 
@@ -157,7 +175,7 @@ def scrape_post_comments(post_id: int, db: Session = Depends(get_db)) -> Dict[st
             db.add(new_comment)
             created_count += 1
 
-        post.comments_scraped_status = "done"
+        post.comments_scraped_status = "done"  # type: ignore
         db.commit()
 
         return {
@@ -168,6 +186,6 @@ def scrape_post_comments(post_id: int, db: Session = Depends(get_db)) -> Dict[st
         }
 
     except Exception as e:
-        post.comments_scraped_status = "failed"
+        post.comments_scraped_status = "failed"  # type: ignore
         db.commit()
         raise HTTPException(status_code=500, detail=f"Comment scrape failed: {e}")

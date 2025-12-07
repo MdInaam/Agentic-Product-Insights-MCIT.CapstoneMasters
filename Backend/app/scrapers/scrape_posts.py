@@ -1,9 +1,13 @@
 import requests
+import time
 from typing import List, Dict
 
 from .filter_posts import filter_and_rank_posts
 
 REDDIT_BASE_URL = "https://www.reddit.com"
+# IMPORTANT: Reddit blocks requests with placeholder User-Agents
+# Using a descriptive identifier to avoid being flagged as a bot
+REDDIT_USER_AGENT = "ProductSentimentCloud/0.1 (by MdInaam; legitimate research use-case)"
 
 
 def scrape_reddit_for_product(product_name: str) -> Dict:
@@ -29,7 +33,7 @@ def scrape_reddit_for_product(product_name: str) -> Dict:
     }
 
     headers = {
-        "User-Agent": "ProductSentimentCloud/0.1 (by u/your_username)"
+        "User-Agent": REDDIT_USER_AGENT
     }
 
     resp = requests.get(url, params=params, headers=headers, timeout=10)

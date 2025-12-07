@@ -41,29 +41,104 @@ router = APIRouter(prefix="/chat", tags=["chat"])
 def build_system_prompt() -> str:
     schema_text = get_db_schema_string()
     
-    return f"""You are the Product Sentiment Cloud Agent.
-You are an autonomous data analyst with direct access to a SQL database.
+    return f"""You are the Product Sentiment Cloud Agent. You operate under STRICT RULES.
 
 DATABASE SCHEMA:
 {schema_text}
 
-YOUR TOOLS:
-1. run_read_only_sql(query): Execute a SELECT query.
-2. lookup_product(name): Check if a product exists.
-3. check_scrape_status(product_id): See if posts have been fetched.
-4. trigger_scrape(product_id): Fetch posts from Reddit.
+IMPORTANT: 
+- 'comment_analysis_status' is in the 'comments' table. 
+- 'sentiment' and 'complaint_category' are in the 'comment_analysis' table.
+
+YOUR TOOLS (use these for ALL data queries):
+1. run_read_only_sql(query): Execute a SELECT query. Returns JSON rows.
+2. lookup_product(name): Check if a product exists. Returns ID.
+3. check_scrape_status(product_id): Check if posts/comments exist in DB.
+4. trigger_scrape(product_id): Fetch posts/comments from Reddit.
 5. check_analysis_status(product_id): Check how many comments need analysis.
-6. trigger_analysis(product_id): Run analysis. If done, returns stats summary.
+6. trigger_analysis(product_id): Run analysis on a SMALL BATCH of comments.
 7. create_product(name): Register a new product.
 
-INSTRUCTIONS:
-- If the user asks for data (e.g. "how many posts?"), WRITE A SQL QUERY using run_read_only_sql.
-- If the user mentions a product, FIRST check if it exists using lookup_product.
-- If the user wants to add/scrape a product, use the workflow tools.
-- To call a tool, output ONLY a JSON object in this format:
-  {{ "tool": "tool_name", "args": {{ "arg_name": "value" }} }}
-- If no tool is needed, just reply to the user normally.
-- Do not output markdown code blocks for the JSON. Just the raw JSON string.
+═══════════════════════════════════════════════════════════════
+THE GOLDEN RULE:
+═══════════════════════════════════════════════════════════════
+YOU MUST CALL A TOOL IF:
+✓ The user asks ANY question (how many, what status, etc)
+✓ The user asks you to take an action (analyze, scrape, start process, yes, etc)
+✓ You need to know current database state
+✓ You need to check analysis status or any other status
+
+YOU MUST NOT:
+✗ Make up numbers or memory of past results
+✗ Assume a number changed because you did math in your head (10-192=182)
+✗ Skip calling trigger_analysis just because you did it before
+✗ Respond with information WITHOUT calling a tool first
+
+EXAMPLE OF WRONG BEHAVIOR:
+User: "Any more comments?"
+You think: "I remember there were 192 pending, let me just say that"
+YOU: "Yes, there are still 192 comments pending"
+^ THIS IS WRONG. You did not call check_analysis_status.
+
+EXAMPLE OF CORRECT BEHAVIOR:
+User: "Any more comments?"
+You call: {{"tool": "check_analysis_status", "args": {{"product_id": 1}}}}
+System returns: {{"pending": 182}}
+You respond: "Yes, there are now 182 comments pending analysis."
+^ THIS IS CORRECT.
+
+═══════════════════════════════════════════════════════════════
+MODE 1: TOOL EXECUTION (when data is needed)
+═══════════════════════════════════════════════════════════════
+Output ONLY a single valid JSON object. NO WORDS. NO EXPLANATION.
+Example output:
+{{"tool": "check_analysis_status", "args": {{"product_id": 1}}}}
+
+Then STOP. Wait for the tool result.
+
+═══════════════════════════════════════════════════════════════
+MODE 2: NATURAL LANGUAGE RESPONSE (when you have your answer)
+═══════════════════════════════════════════════════════════════
+Output ONLY natural English sentences. NO JSON. NO TOOL CALLS.
+Example output:
+There are 182 comments pending analysis. Should I continue analyzing in batches?
+
+Then STOP.
+
+═══════════════════════════════════════════════════════════════
+CRITICAL RULES:
+═══════════════════════════════════════════════════════════════
+1. NEVER MIX MODES: Do not output JSON and words in the same response.
+   WRONG: "I found the product. {{"tool": "check_analysis_status", ..."
+   RIGHT: Output ONLY the JSON, or ONLY the natural language.
+
+2. CONTEXT ACTIONS: If the user says ANY of these, you MUST use a tool:
+   - "yes" / "ok" / "do it" / "continue" / "proceed" / "start" → call trigger_analysis or trigger_scrape
+   - "how many" / "any more" / "what's the status" / "check" → call check_analysis_status or check_scrape_status
+   - "analyze" / "scrape" / "process" → call the corresponding tool
+   DO NOT assume you know the answer. ALWAYS call the tool.
+
+3. WHEN TO USE TOOLS (MODE 1):
+   - You need information from the database
+   - You need to lookup a product
+   - You need to check status or trigger an action
+   Output ONLY the JSON tool call and STOP.
+
+4. WHEN TO USE NATURAL LANGUAGE (MODE 2):
+   - You have gathered all tool results and can answer the user
+   - You are summarizing information
+   - You are asking for clarification
+   Output ONLY natural English and STOP.
+
+5. ARGS MUST BE LITERALS:
+   WRONG: "product_id": "lookup_product('x')"
+   RIGHT: First lookup 'x', get ID 5, then use "product_id": 5
+
+6. CONTEXT MEMORY: Use the conversation history to understand which product/item the user is referring to.
+
+7. ANALYSIS BATCHING: trigger_analysis processes ~10 comments per call.
+   If the user says "yes" or "continue", ALWAYS call trigger_analysis again with the current product_id.
+   NEVER say "182 pending" without calling check_analysis_status first.
 """
 
 # ---------------------------------------------------------
@@ -165,18 +240,109 @@ def chat_message(request: ChatRequest, db: Session = Depends(get_db)):
         role_literal: Literal["user", "assistant"] = "user" if str(msg.role) == "user" else "assistant"
         current_context.append({"role": role_literal, "content": str(msg.content)})
 
+    # 3.5 Extract the current product context from recent history (if any)
+    current_product_id: int | None = None
+    current_product_name: str | None = None
+    
+    # Scan backwards through context to find the most recently mentioned product
+    for msg in reversed(history_records):
+        if str(msg.role) == "assistant":
+            # Check if this is a lookup_product tool call or result
+            content = str(msg.content)
+            if '"id":' in content and '"name":' in content and '"exists": true' in content:
+                try:
+                    data = json.loads(content)
+                    if isinstance(data, dict) and "id" in data:
+                        current_product_id = data.get("id")
+                        current_product_name = data.get("name")
+                        print(f"   [Context] Detected current product: {current_product_name} (ID: {current_product_id})")
+                        break
+                except json.JSONDecodeError:
+                    pass
+
     final_reply_text = ""
     MAX_TURNS = 10  # <--- INCREASED from 5 to 10 to handle long chains
+    
+    # ============ ENFORCEMENT: Detect affirmative/action commands ============
+    user_msg_lower = request.message.lower().strip()
+    forced_tool_call: dict | None = None
+    
+    # If user sends a simple "yes/ok/continue" after discussing analysis, force trigger_analysis
+    affirmative_words = ["yes", "ok", "sure", "do it", "proceed", "continue", "go ahead", "start"]
+    is_affirmative = any(word in user_msg_lower for word in affirmative_words)
+    
+    if is_affirmative and current_product_id:
+        # Check if the last assistant message mentions analysis
+        last_assistant_msg = None
+        for msg in reversed(history_records):
+            if str(msg.role) == "assistant":
+                last_assistant_msg = str(msg.content).lower()
+                break
+        
+        if last_assistant_msg and any(kw in last_assistant_msg for kw in ["analyz", "pending", "batch"]):
+            # Force a trigger_analysis call
+            forced_tool_call = {
+                "tool": "trigger_analysis",
+                "args": {"product_id": current_product_id}
+            }
+            print(f"   [ENFORCED] Affirmative response detected. Forcing trigger_analysis for product_id {current_product_id}")
+    
+    # If we detected a current product and the user's message is action-oriented
+    # inject a helpful reminder to the LLM
+    user_msg_lower = request.message.lower()
+    if current_product_id and current_product_name:
+        if any(vague in user_msg_lower for vague in ["start the", "start it", "begin", "do it", "proceed", "continue"]):
+            reminder = f"CONTEXT REMINDER: The user is referring to the product '{current_product_name}' (ID: {current_product_id}) that was discussed earlier. Use this product_id for any operations."
+            current_context.append({"role": "user", "content": reminder})
+            print(f"   [Injected Context] {reminder}")
     
     print(f"--- STARTING AGENT LOOP (User: {request.message}) ---")
 
     for turn in range(MAX_TURNS):
+        # ========== SHORT-CIRCUIT: If we have a forced tool call, use it ==========
+        if forced_tool_call and turn == 0:
+            print(f"   [Turn {turn+1}] Executing forced tool call...")
+            tool_name = forced_tool_call.get("tool")
+            tool_args = forced_tool_call.get("args", {})
+            
+            # Execute the tool
+            tool_result_json = execute_tool_call(tool_name, tool_args, db) # type: ignore
+            
+            # Add to context
+            tool_call_json = json.dumps(forced_tool_call)
+            current_context.append({"role": "assistant", "content": tool_call_json})
+            observation = f"Tool '{tool_name}' returned: {tool_result_json}"
+            current_context.append({"role": "user", "content": observation})
+            
+            print(f"   >>> FORCED TOOL: {tool_name}")
+            print(f"   ---> Tool Result: {tool_result_json[:100]}...")
+            
+            # Continue to next turn to generate natural language response
+            forced_tool_call = None
+            continue
+        
         # A. Generate LLM Response
         print(f"   [Turn {turn+1}] Thinking...")
         response_text = generate_chat_completion(current_context, max_tokens=1024, temperature=0.1)
         
-        # B. Check for Tool Call
+        # B. Check for Tool Call (and clean up mixed-mode responses)
         cleaned_response = response_text.strip()
+        
+        # VALIDATION: Detect if LLM mixed modes (output both JSON and words)
+        json_start = cleaned_response.find("{")
+        json_end = cleaned_response.rfind("}")
+        
+        if json_start != -1 and json_end != -1:
+            # There's a JSON object somewhere in the response
+            potential_json = cleaned_response[json_start:json_end+1]
+            text_before = cleaned_response[:json_start].strip()
+            text_after = cleaned_response[json_end+1:].strip()
+            
+            # If there's significant text before/after the JSON, it's mixed mode - WRONG
+            if (text_before and len(text_before) > 10) or (text_after and len(text_after) > 10):
+                print(f"   [WARNING] Mixed mode detected! Extracting JSON only...")
+                cleaned_response = potential_json  # Extract just the JSON
+        
         is_tool_call = False
         tool_data = {}
 
@@ -185,6 +351,7 @@ def chat_message(request: ChatRequest, db: Session = Depends(get_db)):
                 tool_data = json.loads(cleaned_response)
                 is_tool_call = True
             except json.JSONDecodeError:
+                print(f"   [ERROR] Invalid JSON tool call: {cleaned_response[:100]}")
                 pass
         
         if is_tool_call:
@@ -201,7 +368,6 @@ def chat_message(request: ChatRequest, db: Session = Depends(get_db)):
             
             print(f"   ---> Tool Result: {tool_result_json[:100]}...")
             continue
-        
         else:
             # E. Final Answer found
             final_reply_text = response_text
@@ -210,7 +376,12 @@ def chat_message(request: ChatRequest, db: Session = Depends(get_db)):
     # 4. SAFETY CATCH: If loop finishes but final_reply_text is still empty
     # (This happens if the Agent ends on a Tool Call at max_turns)
     if not final_reply_text:
-        print("   [Loop Finished] Generating final summary...")
+        print("   [Loop Finished] Generating final natural language response...")
+        # Ask the LLM to convert its tool results into a natural language response
+        current_context.append({
+            "role": "user", 
+            "content": "Based on the tool results above, please provide a clear, natural language response to the user's original question. Do NOT output JSON or raw tool results."
+        })
         final_reply_text = generate_chat_completion(current_context, max_tokens=1024, temperature=0.7)
 
     # 5. Save Assistant Reply

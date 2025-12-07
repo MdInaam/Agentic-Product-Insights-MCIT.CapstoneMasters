@@ -39,7 +39,7 @@ def get_llama() -> Llama:
 
         # Backend/app/llm/client.py -> go up 1 level to Backend/app, then to models/LLM
         base_dir = Path(__file__).resolve().parent.parent
-        model_path = base_dir / "models" / "LLM" / "Qwen_Qwen3-4B-Q8_0.gguf"
+        model_path = base_dir / "models" / "LLM" / "Qwen2.5-7B-Instruct-Q6_K_L.gguf"
 
         if not model_path.exists():
             raise FileNotFoundError(f"LLM model not found at {model_path}")
