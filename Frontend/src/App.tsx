@@ -24,6 +24,8 @@ interface Message {
   role: Role;
   content: string;
   created_at: string;
+  // NEW: optional insights payload from the backend
+  product_summary?: ProductSummary | null;
 }
 
 interface ChatSessionSummary {
@@ -99,6 +101,7 @@ const App: React.FC = () => {
   const [isSidebarOpen, setIsSidebarOpen] = useState(false);
   const [isSending, setIsSending] = useState(false);
   const [isLoadingHistory, setIsLoadingHistory] = useState(false);
+  const [isAssistantTyping, setIsAssistantTyping] = useState(false);
   const [currentView, setCurrentView] = useState<ViewMode>("chat");
   const [products, setProducts] = useState<Product[]>([]);
   const [selectedProduct, setSelectedProduct] = useState<number | null>(null);
@@ -217,10 +220,7 @@ const App: React.FC = () => {
       if (res.ok) {
         const data = await res.json();
         setSessions(data);
-        // If we have sessions but none selected, select the most recent
-        if (data.length > 0 && !activeSessionId) {
-          setActiveSessionId(data[0].id);
-        }
+        // DO NOT auto-select a session - let user choose or start fresh
       }
     } catch (err) {
       console.error("Failed to load sessions", err);
@@ -245,27 +245,11 @@ const App: React.FC = () => {
 
   const createNewSession = async () => {
     try {
-      // Generate a title using LLM
-      let generatedTitle = "New Chat";
-      try {
-        const titleRes = await fetch(`${API_URL}/chat/generate-title`, {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({}),
-        });
-        if (titleRes.ok) {
-          const titleData = await titleRes.json();
-          generatedTitle = titleData.title || "New Chat";
-        }
-      } catch (err) {
-        console.error("Failed to generate title", err);
-        // Fall back to "New Chat" if generation fails
-      }
-
+      // Create session with default title - will be updated after first message
       const res = await fetch(`${API_URL}/chat/sessions`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ title: generatedTitle }),
+        body: JSON.stringify({ title: "New Chat" }),
       });
       if (res.ok) {
         const newSession = await res.json();
@@ -309,6 +293,7 @@ const App: React.FC = () => {
     const userText = input.trim();
     setInput("");
     setIsSending(true);
+    setIsAssistantTyping(true);
 
     // Optimistic UI update (show user message immediately)
     const tempUserMsg: Message = {
@@ -331,14 +316,47 @@ const App: React.FC = () => {
 
       if (!res.ok) throw new Error("Failed to send");
 
-      const data = await res.json(); // { reply, session_id, message_id }
+      const data = await res.json(); // { reply, session_id, message_id, product_summary? }
 
       const assistantMsg: Message = {
         id: data.message_id,
         role: "assistant",
         content: data.reply,
         created_at: new Date().toISOString(),
+        product_summary: data.product_summary ?? null, // NEW
       };
+
+      // Generate a contextual title based on the first user message
+      const session = sessions.find((s) => s.id === currentSessionId);
+      if (session && session.title === "New Chat") {
+        try {
+          const titleRes = await fetch(`${API_URL}/chat/generate-title`, {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({}),
+          });
+          if (titleRes.ok) {
+            const titleData = await titleRes.json();
+            const newTitle = titleData.title || "New Chat";
+            
+            // Save the new title to the backend
+            const updateRes = await fetch(`${API_URL}/chat/sessions/${currentSessionId}/title?title=${encodeURIComponent(newTitle)}`, {
+              method: "PATCH",
+              headers: { "Content-Type": "application/json" },
+            });
+            
+            if (updateRes.ok) {
+              // Update local state with the new title
+              setSessions((prev) =>
+                prev.map((s) => (s.id === currentSessionId ? { ...s, title: newTitle } : s))
+              );
+            }
+          }
+        } catch (err) {
+          console.error("[TITLE] Failed to generate or update title", err);
+          // Silently fail - keep "New Chat" title
+        }
+      }
 
       setMessages((prev) => [...prev, assistantMsg]);
       
@@ -356,6 +374,7 @@ const App: React.FC = () => {
       setMessages((prev) => [...prev, errorMsg]);
     } finally {
       setIsSending(false);
+      setIsAssistantTyping(false);
     }
   };
 
@@ -541,12 +560,64 @@ const App: React.FC = () => {
           <main className="psc-main">
             <div className="psc-chat-card">
               <div className="psc-chat-scroll">
-                {isLoadingHistory && <div className="psc-empty-state">Loading history...</div>}
-                
-                {!isLoadingHistory && messages.length === 0 && (
-                  <div className="psc-empty-state">
-                    Start a new conversation to begin.
+                {!activeSessionId ? (
+                  // Homescreen when no session selected
+                  <div className="psc-chat-homescreen">
+                    <div className="psc-homescreen-content">
+                      <h1 className="psc-homescreen-title">Welcome to Product Insights</h1>
+                      <p className="psc-homescreen-subtitle">Deep product sentiment analysis powered by AI</p>
+                      
+                      <div className="psc-homescreen-spacer" />
+                      
+                      <div className="psc-homescreen-examples">
+                        <p className="psc-homescreen-label">Try asking:</p>
+                        {products.length > 0 ? (
+                          <>
+                            <button 
+                              className="psc-homescreen-example"
+                              onClick={() => {
+                                setInput(`Do we have analysis for ${products[0].name}?`);
+                              }}
+                            >
+                              Do we have analysis for {products[0].name}?
+                            </button>
+                            {products.length > 1 && (
+                              <button 
+                                className="psc-homescreen-example"
+                                onClick={() => {
+                                  setInput(`What are the top complaints about ${products[1].name}?`);
+                                }}
+                              >
+                                What are the top complaints about {products[1].name}?
+                              </button>
+                            )}
+                            <button 
+                              className="psc-homescreen-example"
+                              onClick={() => {
+                                setInput(`Show me the sentiment visualization for ${products[0].name}`);
+                              }}
+                            >
+                              Show me the sentiment visualization for {products[0].name}
+                            </button>
+                          </>
+                        ) : (
+                          <p className="psc-homescreen-label" style={{color: '#948979'}}>
+                            Loading available products...
+                          </p>
+                        )}
+                      </div>
+                    </div>
                   </div>
+                ) : (
+                  <>
+                    {isLoadingHistory && <div className="psc-empty-state">Loading history...</div>}
+                    
+                    {!isLoadingHistory && messages.length === 0 && (
+                      <div className="psc-empty-state">
+                        Start a new conversation to begin.
+                      </div>
+                    )}
+                  </>
                 )}
 
                 {messages.map((msg) => (
@@ -554,9 +625,135 @@ const App: React.FC = () => {
                     key={msg.id}
                     className={`psc-message psc-message--${msg.role}`}
                   >
-                    <div className="psc-message-bubble">{msg.content}</div>
+                    <div className="psc-message-bubble">
+                      <div className="psc-message-content">{msg.content}</div>
+
+                      {/* Insights charts section - inside the message bubble */}
+                      {msg.role === "assistant" && msg.product_summary && (
+                        <div className="psc-chat-insights">
+                          <h4 className="psc-chat-insights-title">
+                            Insights for {msg.product_summary.product_name}
+                          </h4>
+
+                          <div className="psc-chat-insights-grid">
+                          {/* Sentiment distribution pie chart */}
+                          <div className="psc-chat-chart-box">
+                            <h5 className="psc-chat-chart-title">Sentiment Distribution</h5>
+                            <ResponsiveContainer width="100%" height={200}>
+                              <PieChart>
+                                <Pie
+                                  data={[
+                                    { name: "Positive", value: msg.product_summary.sentiment_distribution.positive, fill: "#22c55e" },
+                                    { name: "Neutral", value: msg.product_summary.sentiment_distribution.neutral, fill: "#9ca3af" },
+                                    { name: "Negative", value: msg.product_summary.sentiment_distribution.negative, fill: "#f97373" },
+                                  ]}
+                                  cx="50%"
+                                  cy="50%"
+                                  labelLine={false}
+                                  label={({ value }) => (
+                                    <text x="0" y="0" fill="white" textAnchor="middle" dominantBaseline="middle" fontSize="12">
+                                      {value}
+                                    </text>
+                                  )}
+                                  outerRadius={60}
+                                >
+                                  {[
+                                    { name: "Positive", value: msg.product_summary.sentiment_distribution.positive, fill: "#22c55e" },
+                                    { name: "Neutral", value: msg.product_summary.sentiment_distribution.neutral, fill: "#9ca3af" },
+                                    { name: "Negative", value: msg.product_summary.sentiment_distribution.negative, fill: "#f97373" },
+                                  ].map((entry, index) => (
+                                    <Cell key={`cell-${index}`} fill={entry.fill} />
+                                  ))}
+                                </Pie>
+                                <RechartsTooltip />
+                              </PieChart>
+                            </ResponsiveContainer>
+                          </div>
+
+                          {/* Top complaint categories bar chart */}
+                          <div className="psc-chat-chart-box">
+                            <h5 className="psc-chat-chart-title">Top Complaint Categories</h5>
+                            <ResponsiveContainer width="100%" height={200}>
+                              <BarChart
+                                data={Object.entries(msg.product_summary.complaint_counts)
+                                  .filter(([key]) => key !== "other")
+                                  .map(([name, count]) => ({
+                                    name: name.charAt(0).toUpperCase() + name.slice(1),
+                                    count: typeof count === "number" ? count : 0,
+                                  }))
+                                  .sort((a, b) => (b.count as number) - (a.count as number))
+                                  .slice(0, 5)}
+                              >
+                                <CartesianGrid strokeDasharray="3 3" stroke="#333" />
+                                <XAxis
+                                  dataKey="name"
+                                  tick={{ fontSize: 11, fill: "#948979" }}
+                                  angle={-45}
+                                  textAnchor="end"
+                                  height={80}
+                                />
+                                <YAxis tick={{ fontSize: 11, fill: "#948979" }} />
+                                <RechartsTooltip />
+                                <Bar dataKey="count" fill="#38bdf8" />
+                              </BarChart>
+                            </ResponsiveContainer>
+                          </div>
+                        </div>
+
+                        {/* Recent reviews section */}
+                        <div className="psc-chat-recent-reviews">
+                          <h5 className="psc-chat-chart-title">Recent Examples</h5>
+                          <div className="psc-chat-reviews-grid">
+                            {msg.product_summary.recent_examples.positive
+                              .slice(0, 1)
+                              .map((ex: CommentExample, idx: number) => (
+                                <div key={idx} className="psc-chat-review-card">
+                                  <div className="psc-chat-review-header" style={{ borderColor: "#22c55e" }}>
+                                    ✓ Positive
+                                  </div>
+                                  <div className="psc-chat-review-text">{ex.body}</div>
+                                </div>
+                              ))}
+                            {msg.product_summary.recent_examples.neutral
+                              .slice(0, 1)
+                              .map((ex: CommentExample, idx: number) => (
+                                <div key={idx} className="psc-chat-review-card">
+                                  <div className="psc-chat-review-header" style={{ borderColor: "#9ca3af" }}>
+                                    – Neutral
+                                  </div>
+                                  <div className="psc-chat-review-text">{ex.body}</div>
+                                </div>
+                              ))}
+                            {msg.product_summary.recent_examples.negative
+                              .slice(0, 1)
+                              .map((ex: CommentExample, idx: number) => (
+                                <div key={idx} className="psc-chat-review-card">
+                                  <div className="psc-chat-review-header" style={{ borderColor: "#f97373" }}>
+                                    ✗ Negative
+                                  </div>
+                                  <div className="psc-chat-review-text">{ex.body}</div>
+                                </div>
+                              ))}
+                          </div>
+                        </div>
+                      </div>
+                      )}
+                    </div>
                   </div>
                 ))}
+
+                {isAssistantTyping && (
+                  <div
+                    key="typing"
+                    className={`psc-message psc-message--assistant`}
+                  >
+                    <div className="psc-message-bubble psc-message-bubble--typing">
+                      <div className="psc-typing-dots">
+                        <span></span><span></span><span></span>
+                      </div>
+                    </div>
+                  </div>
+                )}
               </div>
 
               {/* Input */}

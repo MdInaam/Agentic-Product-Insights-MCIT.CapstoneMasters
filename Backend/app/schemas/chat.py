@@ -37,3 +37,5 @@ class ChatResponse(BaseModel):
     reply: str
     session_id: str
     message_id: str
+    # NEW: optional product summary payload for charts
+    product_summary: Optional[Dict[str, Any]] = None

@@ -148,12 +148,77 @@ CRITICAL RULES:
   * complaint categories,
   * a summary or insights about the reviews,
   * or phrases like "what do people think", "summary of feedback", "top complaints".
+  * IMPORTANT: If the user asks for a summary BUT hasn't mentioned a specific product yet in the conversation,
+    FIRST ask them which product they want analyzed. Do NOT call get_product_summary with product_id=0.
+    Example: User says "Show me visualizations" → You respond: "Which product would you like to analyze? 
+    I can help with Ordinary Niacinamide, CeraVe, etc." THEN wait for them to choose.
 
 9. PRODUCT IDS:
    - NEVER guess a product_id.
    - If you want to operate on the product the user is currently asking about and you don't know its id,
      set "product_id": 0 in the tool args and the system will fill it from context.
    - If you want a different product, you MUST call lookup_product(name) first and then use the returned id.
+
+═══════════════════════════════════════════════════════════════
+FORMATTING PRODUCT SUMMARIES (Critical for Readability)
+═══════════════════════════════════════════════════════════════
+WHEN YOU CALL get_product_summary(product_id) AND GET THE RESULTS:
+
+✓ DO:
+  - Write a SHORT introductory line (1–2 sentences max)
+  - Split the response into clear markdown sections with headings
+  - Use bullet points for all lists (sentiment, complaints, examples)
+  - Keep each section concise and scannable
+  - Include counts and percentages where relevant
+
+✗ DO NOT:
+  - Paste raw JSON or tool output
+  - Write one giant dense paragraph
+  - Use inline markdown bold within paragraphs
+  - Include verbose explanations
+
+FORMAT TEMPLATE (follow this exactly):
+
+[1 short intro line summarizing the product]
+
+## Sentiment Distribution
+• Positive: X% (N/total)
+• Neutral: X% (N/total)
+• Negative: X% (N/total)
+
+## Top Complaint Categories
+• [Category 1]: N mentions
+• [Category 2]: N mentions
+• [Category 3]: N mentions
+(list top 3–5 only, highest counts first)
+
+## Example Reviews
+• **Positive**: "[Short quote or paraphrase]"
+• **Neutral**: "[Short quote or paraphrase]"
+• **Negative**: "[Short quote or paraphrase]"
+
+EXAMPLE (GOOD):
+Here's what people are saying about Ordinary Niacinamide:
+
+## Sentiment Distribution
+• Positive: 45% (14/31)
+• Neutral: 35% (11/31)
+• Negative: 20% (6/31)
+
+## Top Complaint Categories
+• Breakouts: 5 mentions
+• Irritation: 3 mentions
+• Smell: 2 mentions
+
+## Example Reviews
+• **Positive**: "Works wonderfully and very moisturising"
+• **Neutral**: "It's okay, does the job"
+• **Negative**: "Broke me out with acne"
+
+CRITICAL REMINDER:
+- Never write one giant paragraph for summaries.
+- Always split into sections and bullet points when reporting product insights.
+- The frontend will show your text alongside charts, so keep it SHORT and CLEAN.
 """
 
 # ---------------------------------------------------------
@@ -191,26 +256,45 @@ def get_session_history(session_id: str, db: Session = Depends(get_db)):
         raise HTTPException(status_code=404, detail="Session not found")
     return session
 
+@router.patch("/sessions/{session_id}/title", response_model=ChatSessionRead)
+def update_session_title(session_id: str, title: str, db: Session = Depends(get_db)):
+    """Update the title of a chat session."""
+    session = db.query(ChatSession).filter(ChatSession.id == session_id).first()
+    if not session:
+        raise HTTPException(status_code=404, detail="Session not found")
+    
+    session.title = title  # type: ignore
+    session.updated_at = datetime.utcnow()  # type: ignore
+    db.commit()
+    db.refresh(session)
+    return session
+
 @router.post("/generate-title")
 def generate_chat_title():
     """Generate a creative chat title using the LLM."""
     try:
         # Generate a creative title for a new chat session
-        prompt = "Generate a single short, creative, and concise title for a new chat session about product sentiment analysis. The title should be 2-4 words, catchy, and hint at insights or analysis. Reply with ONLY the title, nothing else."
+        # Use a SHORT prompt to avoid context overflow
+        prompt = "Create a 2-4 word title for a product sentiment analysis chat. Be creative. Reply ONLY the title."
         messages = [
             LLMMessage(role="user", content=prompt)
         ]
-        response = generate_chat_completion(messages, temperature=0.8)
+        response = generate_chat_completion(messages, temperature=0.8, max_tokens=20)
         
         title = response.strip()
-        # Limit to reasonable length
+        print(f"[TITLE GENERATION] Raw LLM response: '{title}'")
+        
+        # Limit to reasonable length and clean up
         if len(title) > 50:
             title = title[:47] + "..."
+        # Remove any quotes or special chars that might wrap the title
+        title = title.strip('"\'')
         
-        return {"title": title}
+        final_title = title if title else "New Chat"
+        print(f"[TITLE GENERATION] Final title: '{final_title}'")
+        return {"title": final_title}
     except Exception as e:
-        print(f"Error generating title: {e}")
-        # Fallback to default if generation fails
+        print(f"[TITLE GENERATION ERROR] {str(e)}")
         return {"title": "New Chat"}
 
 # ---------------------------------------------------------
@@ -221,8 +305,11 @@ def infer_current_product_from_history(db: Session, history_records: list[DBChat
     """
     Try to infer which product the user is talking about by scanning
     recent messages (user + assistant) for known product names.
+    Uses fuzzy matching to handle typos and partial matches.
     Returns (product_id, product_name) or (None, None).
     """
+    from difflib import SequenceMatcher
+    
     products = db.query(Product).all()
     if not products:
         return None, None
@@ -230,10 +317,30 @@ def infer_current_product_from_history(db: Session, history_records: list[DBChat
     # Search from most recent to oldest
     for msg in reversed(history_records):
         text = (msg.content or "").lower()
+        
         for p in products:
             name = (p.name or "").lower()
-            if name and name in text:
+            if not name:
+                continue
+            
+            # Exact match (most reliable)
+            if name in text:
                 return int(p.id), str(p.name)  # type: ignore
+            
+            # Fuzzy match: if any word in the product name appears in the text
+            # Split product name into words and check each word
+            product_words = name.split()
+            for word in product_words:
+                if len(word) > 3:  # Only check words > 3 chars (avoid matching "the", "and", etc)
+                    # Check if word appears as substring
+                    if word in text:
+                        return int(p.id), str(p.name)  # type: ignore
+                    
+                    # Fuzzy similarity: if similarity > 80%, match
+                    for text_word in text.split():
+                        similarity = SequenceMatcher(None, word, text_word).ratio()
+                        if similarity > 0.80:  # 80% match threshold
+                            return int(p.id), str(p.name)  # type: ignore
 
     return None, None
 
@@ -370,6 +477,9 @@ def chat_message(request: ChatRequest, db: Session = Depends(get_db)):
     final_reply_text = ""
     MAX_TURNS = 10  # <--- INCREASED from 5 to 10 to handle long chains
     
+    # NEW: stash the last summary JSON so we can send charts back
+    last_summary_json: Optional[str] = None
+    
     # ============ ENFORCEMENT: Detect affirmative/action commands ============
     user_msg_lower = request.message.lower().strip()
     forced_tool_call: dict | None = None
@@ -387,6 +497,23 @@ def chat_message(request: ChatRequest, db: Session = Depends(get_db)):
         "complaint categories",
         "complaints summary",
         "insights summary",
+        "insights on",
+        "get insights",
+        "insight on",
+        "show insights",
+        "what insights",
+        "visualization",
+        "visualizations",
+        "visualisation",
+        "visualisations",
+        "visualize",
+        "visualise",
+        "show me charts",
+        "show charts",
+        "chart for",
+        "charts for",
+        "graph for",
+        "graphs for",
     ]
     wants_summary = any(phrase in user_msg_lower for phrase in summary_phrases)
 
@@ -464,10 +591,10 @@ def chat_message(request: ChatRequest, db: Session = Depends(get_db)):
                         kw in last_assistant_msg
                         for kw in ["no comments", "no data", "no analysis", "none to analyze", "do not"]
                     )
-                    # NEW: Look for summary / sentiment / complaint wording
+                    # NEW: Look for summary / sentiment / complaint / visualization wording
                     mentions_summary = any(
                         kw in last_assistant_msg
-                        for kw in ["sentiment", "complaint", "summary", "insights", "visualizations"]
+                        for kw in ["sentiment", "complaint", "summary", "insights", "visualizations", "visualization", "charts", "chart", "graphs", "graph"]
                     )
 
                     # CASE 0: User is responding "yes" to a SENTIMENT/COMPLAINT SUMMARY offer
@@ -537,6 +664,10 @@ def chat_message(request: ChatRequest, db: Session = Depends(get_db)):
             # Execute the tool
             tool_result_json = execute_tool_call(tool_name, tool_args, db)  # type: ignore
             
+            # NEW: capture product summary if this was get_product_summary
+            if tool_name == "get_product_summary":
+                last_summary_json = tool_result_json
+            
             # Add to context
             tool_call_json = json.dumps(forced_tool_call)
             current_context.append({"role": "assistant", "content": tool_call_json})
@@ -595,13 +726,87 @@ def chat_message(request: ChatRequest, db: Session = Depends(get_db)):
                 current_product_id,
             )
 
+            # GUARD: If get_product_summary is called without product context, DON'T execute it
+            # Instead, ask for clarification
+            if tool_name == "get_product_summary" and current_product_id is None:
+                print(f"   [GUARD] get_product_summary called without product context. Asking for clarification.")
+                # Get list of available products
+                available_products = db.query(Product).limit(5).all()
+                product_names = [str(p.name) for p in available_products]
+                products_str = ", ".join(product_names) if product_names else "None available"
+                
+                # Force the LLM to ask which product
+                clarification_msg = f"I'd like to show you sentiment analysis, but I need to know which product you're interested in. Available products: {products_str}. Which one would you like me to analyze?"
+                final_reply_text = clarification_msg
+                break  # Exit the loop and return this response
+
             # C. Execute Tool
             tool_result_json = execute_tool_call(tool_name, tool_args, db)  # type: ignore
 
+            # NEW: capture product summary
+            if tool_name == "get_product_summary":
+                last_summary_json = tool_result_json
             
             # D. Update Context
             current_context.append({"role": "assistant", "content": cleaned_response})
             observation = f"Tool '{tool_name}' returned: {tool_result_json}"
+            
+            # SPECIAL HANDLING: If get_product_summary, convert JSON to pre-formatted text
+            if tool_name == "get_product_summary" and "error" not in tool_result_json.lower():
+                try:
+                    summary_data = json.loads(tool_result_json)
+                    # Convert JSON to pre-formatted markdown text
+                    formatted = f"""Here's what people are saying about {summary_data.get('product_name', 'the product')}:
+
+## Sentiment Distribution
+• Positive: {summary_data['sentiment_distribution'].get('positive', 0)} reviews
+• Neutral: {summary_data['sentiment_distribution'].get('neutral', 0)} reviews
+• Negative: {summary_data['sentiment_distribution'].get('negative', 0)} reviews
+
+## Top Complaint Categories
+"""
+                    # Sort complaint counts by value
+                    complaints = {k: v for k, v in summary_data['complaint_counts'].items() if k != 'other' and v > 0}
+                    sorted_complaints = sorted(complaints.items(), key=lambda x: x[1], reverse=True)
+                    
+                    if sorted_complaints:
+                        for category, count in sorted_complaints[:5]:
+                            formatted += f"• {category.capitalize()}: {count} mentions\n"
+                    else:
+                        formatted += "• No specific complaints recorded\n"
+                    
+                    # Add example reviews
+                    formatted += "\n## Example Reviews\n"
+                    examples = summary_data.get('recent_examples', {})
+                    
+                    if examples.get('positive'):
+                        pos = examples['positive'][0]
+                        formatted += f"• **Positive**: \"{pos.get('body', '')[:80]}...\"\n"
+                    
+                    if examples.get('neutral'):
+                        neu = examples['neutral'][0]
+                        formatted += f"• **Neutral**: \"{neu.get('body', '')[:80]}...\"\n"
+                    
+                    if examples.get('negative'):
+                        neg = examples['negative'][0]
+                        formatted += f"• **Negative**: \"{neg.get('body', '')[:80]}...\"\n"
+                    
+                    # RETURN THE FORMATTED TEXT DIRECTLY - DON'T LET LLM RE-EXPRESS IT
+                    # This preserves the newlines and formatting
+                    final_reply_text = formatted
+                    break  # Exit the agent loop immediately with the formatted text
+                except Exception as e:
+                    print(f"[SUMMARY FORMATTING ERROR] {str(e)}")
+                    observation = f"Tool '{tool_name}' returned: {tool_result_json}"
+            
+            # FALLBACK: If get_product_summary failed, provide helpful error message
+            if tool_name == "get_product_summary" and "error" in tool_result_json.lower():
+                products = db.query(Product).limit(5).all()
+                product_names = [str(p.name) for p in products]
+                products_str = ", ".join(product_names) if product_names else "None available"
+                observation = f"Tool returned an error: {tool_result_json}\n\nPlease specify which product to analyze. Available: {products_str}"
+                print(f"   [ERROR FALLBACK] Tool failed, asking for clarification")
+            
             current_context.append({"role": "user", "content": observation})
             
             print(f"   ---> Tool Result: {tool_result_json[:100]}...")
@@ -633,8 +838,17 @@ def chat_message(request: ChatRequest, db: Session = Depends(get_db)):
     db.add(asst_msg)
     db.commit()
 
+    # NEW: try to parse product summary JSON if present
+    summary_payload = None
+    if last_summary_json:
+        try:
+            summary_payload = json.loads(last_summary_json)
+        except Exception:
+            summary_payload = None
+
     return ChatResponse(
         reply=final_reply_text,
         session_id=str(session.id),
-        message_id=asst_msg_id
+        message_id=asst_msg_id,
+        product_summary=summary_payload,  # NEW
     )
