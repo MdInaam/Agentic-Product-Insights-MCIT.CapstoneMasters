@@ -1,8 +1,23 @@
 import React, { useEffect, useState } from "react";
 import "./App.css";
+import {
+  PieChart,
+  Pie,
+  Cell,
+  Tooltip as RechartsTooltip,
+  ResponsiveContainer,
+  LineChart,
+  Line,
+  CartesianGrid,
+  XAxis,
+  YAxis,
+  BarChart,
+  Bar,
+} from "recharts";
 
 // --- Types matching your Backend Schema ---
 type Role = "user" | "assistant";
+type ViewMode = "dashboard" | "chat";
 
 interface Message {
   id: string;
@@ -15,6 +30,60 @@ interface ChatSessionSummary {
   id: string;
   title: string;
   updated_at: string;
+}
+
+interface Product {
+  id: number;
+  name: string;
+}
+
+interface SentimentDistribution {
+  positive: number;
+  neutral: number;
+  negative: number;
+  unknown: number;
+}
+
+interface ComplaintCounts {
+  breakouts: number;
+  irritation: number;
+  smell: number;
+  texture: number;
+  packaging: number;
+  price: number;
+  other: number;
+}
+
+interface CommentExample {
+  comment_id: number;
+  body: string;
+  sentiment: string;
+  complaint_category: string | null;
+  confidence: number | null;
+  created_at: string | null;
+}
+
+interface SentimentExamples {
+  positive: CommentExample[];
+  neutral: CommentExample[];
+  negative: CommentExample[];
+}
+
+interface ProductSummary {
+  product_id: number;
+  product_name: string;
+  total_reviews: number;
+  sentiment_distribution: SentimentDistribution;
+  complaint_counts: ComplaintCounts;
+  avg_confidence: number | null;
+  recent_examples: SentimentExamples;
+}
+
+interface SentimentOverTimePoint {
+  date: string;
+  positive: number;
+  neutral: number;
+  negative: number;
 }
 
 // --- API Helper ---
@@ -30,10 +99,20 @@ const App: React.FC = () => {
   const [isSidebarOpen, setIsSidebarOpen] = useState(false);
   const [isSending, setIsSending] = useState(false);
   const [isLoadingHistory, setIsLoadingHistory] = useState(false);
+  const [currentView, setCurrentView] = useState<ViewMode>("chat");
+  const [products, setProducts] = useState<Product[]>([]);
+  const [selectedProduct, setSelectedProduct] = useState<number | null>(null);
+  const [productSummary, setProductSummary] = useState<ProductSummary | null>(null);
+  const [isLoadingSummary, setIsLoadingSummary] = useState(false);
+  const [sentimentOverTime, setSentimentOverTime] = useState<SentimentOverTimePoint[]>([]);
+  const [isLoadingTimeSeries, setIsLoadingTimeSeries] = useState(false);
+  const [comparisonProduct, setComparisonProduct] = useState<Product | null>(null);
+  const [comparisonSummary, setComparisonSummary] = useState<ProductSummary | null>(null);
 
   // 1. Load Session List on Mount
   useEffect(() => {
     fetchSessions();
+    fetchProducts();
   }, []);
 
   // 2. Load Messages when Active Session Changes
@@ -45,7 +124,92 @@ const App: React.FC = () => {
     fetchMessages(activeSessionId);
   }, [activeSessionId]);
 
+  // 3. Load Product Summary when Selected Product Changes
+  useEffect(() => {
+    if (!selectedProduct) {
+      setProductSummary(null);
+      setSentimentOverTime([]);
+      return;
+    }
+    fetchProductSummary(selectedProduct);
+    fetchSentimentOverTime(selectedProduct);
+  }, [selectedProduct]);
+
+  // 4. Set Random Comparison Product when Summary Loads
+  useEffect(() => {
+    if (!productSummary || products.length === 0) {
+      setComparisonProduct(null);
+      setComparisonSummary(null);
+      return;
+    }
+    // Get a random product that's not the current one
+    const otherProducts = products.filter((p) => p.id !== selectedProduct);
+    if (otherProducts.length > 0) {
+      const randomProduct = otherProducts[Math.floor(Math.random() * otherProducts.length)];
+      setComparisonProduct(randomProduct);
+      
+      // Fetch the comparison product summary
+      (async () => {
+        try {
+          const res = await fetch(`${API_URL}/products/${randomProduct.id}/summary`);
+          if (res.ok) {
+            const data = await res.json();
+            setComparisonSummary(data);
+          }
+        } catch (err) {
+          console.error("Failed to load comparison summary", err);
+        }
+      })();
+    }
+  }, [productSummary, products, selectedProduct]);
+
   // --- API Functions ---
+
+  const fetchProducts = async () => {
+    try {
+      const res = await fetch(`${API_URL}/products`);
+      if (res.ok) {
+        const data = await res.json();
+        setProducts(data);
+      }
+    } catch (err) {
+      console.error("Failed to load products", err);
+    }
+  };
+
+  const fetchProductSummary = async (productId: number) => {
+    setIsLoadingSummary(true);
+    try {
+      const res = await fetch(`${API_URL}/products/${productId}/summary`);
+      if (res.ok) {
+        const data = await res.json();
+        setProductSummary(data);
+      }
+    } catch (err) {
+      console.error("Failed to load product summary", err);
+    } finally {
+      setIsLoadingSummary(false);
+    }
+  };
+
+  const fetchSentimentOverTime = async (productId: number) => {
+    setIsLoadingTimeSeries(true);
+    try {
+      const res = await fetch(`${API_URL}/products/${productId}/sentiment_over_time`);
+      if (!res.ok) {
+        console.error("Time series endpoint error", await res.text());
+        setSentimentOverTime([]);
+        return;
+      }
+      const data: SentimentOverTimePoint[] = await res.json();
+      setSentimentOverTime(data);
+    } catch (err) {
+      console.error("Failed to load sentiment over time", err);
+      setSentimentOverTime([]);
+    } finally {
+      setIsLoadingTimeSeries(false);
+    }
+  };
 
   const fetchSessions = async () => {
     try {
@@ -81,10 +245,27 @@ const App: React.FC = () => {
 
   const createNewSession = async () => {
     try {
+      // Generate a title using LLM
+      let generatedTitle = "New Chat";
+      try {
+        const titleRes = await fetch(`${API_URL}/chat/generate-title`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({}),
+        });
+        if (titleRes.ok) {
+          const titleData = await titleRes.json();
+          generatedTitle = titleData.title || "New Chat";
+        }
+      } catch (err) {
+        console.error("Failed to generate title", err);
+        // Fall back to "New Chat" if generation fails
+      }
+
       const res = await fetch(`${API_URL}/chat/sessions`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ title: "New Chat" }),
+        body: JSON.stringify({ title: generatedTitle }),
       });
       if (res.ok) {
         const newSession = await res.json();
@@ -178,6 +359,77 @@ const App: React.FC = () => {
     }
   };
 
+  // --- Derived values for dashboard ---
+  
+  const totalReviews = productSummary?.total_reviews ?? 0;
+
+  const avgConfidenceDisplay =
+    productSummary?.avg_confidence != null
+      ? `${(productSummary.avg_confidence * 100).toFixed(1)}%`
+      : "N/A";
+
+  const topSentiment = (() => {
+    if (!productSummary) return "N/A";
+    const { positive, neutral, negative } = productSummary.sentiment_distribution;
+    const entries: [string, number][] = [
+      ["Positive", positive],
+      ["Neutral", neutral],
+      ["Negative", negative],
+    ];
+    const best = entries.reduce((max, cur) =>
+      cur[1] > max[1] ? cur : max
+    );
+    if (best[1] === 0) return "N/A";
+    return best[0];
+  })();
+
+  const topComplaint = (() => {
+    if (!productSummary) return "N/A";
+    const entries = Object.entries(productSummary.complaint_counts) as [
+      keyof ComplaintCounts,
+      number
+    ][];
+    const filtered = entries.filter(([key, value]) => key !== "other" && value > 0);
+    if (filtered.length === 0) return "N/A";
+    const best = filtered.reduce((max, cur) =>
+      cur[1] > max[1] ? cur : max
+    );
+    return best[0].charAt(0).toUpperCase() + best[0].slice(1);
+  })();
+
+  // Chart data
+  const sentimentChartData =
+    productSummary && productSummary.total_reviews > 0
+      ? [
+          { name: "Positive", value: productSummary.sentiment_distribution.positive },
+          { name: "Neutral", value: productSummary.sentiment_distribution.neutral },
+          { name: "Negative", value: productSummary.sentiment_distribution.negative },
+        ]
+      : [];
+
+  const complaintChartData =
+    productSummary && productSummary.total_reviews > 0
+      ? (Object.entries(productSummary.complaint_counts) as [
+          keyof ComplaintCounts,
+          number
+        ][])
+          .filter(([key, value]) => key !== "other" && value > 0)
+          .map(([key, value]) => ({
+            name: key.charAt(0).toUpperCase() + key.slice(1),
+            value,
+          }))
+      : [];
+
+  const sentimentOverTimeChartData = sentimentOverTime.map((point) => ({
+    date: point.date,
+    positive: point.positive,
+    neutral: point.neutral,
+    negative: point.negative,
+  }));
+
+  const SENTIMENT_COLORS = ["#22c55e", "#e5e7eb", "#f97373"];
+  const COMPLAINT_COLOR = "#38bdf8";
+
   // --- Render Helpers ---
   
   const handleToggleSidebar = () => setIsSidebarOpen((prev) => !prev);
@@ -191,7 +443,16 @@ const App: React.FC = () => {
       {/* Sidebar */}
       <aside className={`psc-sidebar ${isSidebarOpen ? "psc-sidebar--open" : ""}`}>
         <div className="psc-sidebar-header">
-          <span className="psc-logo-mark">𝜋</span>
+          <div className="psc-logo-mark">
+            <svg viewBox="0 0 40 40" xmlns="http://www.w3.org/2000/svg">
+              <path d="M 6 18 Q 12 12 16 18 T 26 18" stroke="#DFD0B8" strokeWidth="1.5" fill="none" strokeLinecap="round" />
+              <rect x="6" y="22" width="2" height="6" fill="#DFD0B8" rx="1" />
+              <rect x="10" y="20" width="2" height="8" fill="#948979" rx="1" />
+              <rect x="14" y="21" width="2" height="7" fill="#DFD0B8" rx="1" />
+              <rect x="18" y="19" width="2" height="9" fill="#948979" rx="1" />
+              <rect x="22" y="20" width="2" height="8" fill="#DFD0B8" rx="1" />
+            </svg>
+          </div>
           <span className="psc-sidebar-title">History</span>
         </div>
         <button className="psc-new-chat-btn" onClick={createNewSession}>
@@ -227,18 +488,23 @@ const App: React.FC = () => {
               onClick={handleToggleSidebar}
               aria-label="Toggle chat history"
             >
-              <span className="psc-icon-line" />
-              <span className="psc-icon-line" />
-              <span className="psc-icon-line" />
+              ☰
             </button>
             <div className="psc-brand">
               <div className="psc-brand-mark">
                 <span className="psc-brand-glow" />
-                <span className="psc-brand-letter">P</span>
+                <svg className="psc-brand-icon" viewBox="0 0 40 40" xmlns="http://www.w3.org/2000/svg">
+                  <path d="M 8 20 Q 15 12 20 20 T 32 20" stroke="#DFD0B8" strokeWidth="2" fill="none" strokeLinecap="round" />
+                  <rect x="8" y="26" width="3" height="8" fill="#DFD0B8" rx="1" />
+                  <rect x="13" y="23" width="3" height="11" fill="#948979" rx="1" />
+                  <rect x="18" y="25" width="3" height="9" fill="#DFD0B8" rx="1" />
+                  <rect x="23" y="22" width="3" height="12" fill="#948979" rx="1" />
+                  <rect x="28" y="24" width="3" height="10" fill="#DFD0B8" rx="1" />
+                </svg>
               </div>
               <div className="psc-brand-text">
                 <span className="psc-brand-title">
-                  Product Sentiment Cloud
+                  Agentic Product Insights
                 </span>
                 <span className="psc-brand-subtitle">
                   Deep product insight from Reddit reviews
@@ -247,56 +513,383 @@ const App: React.FC = () => {
             </div>
           </div>
           <div className="psc-header-right">
-            <button className="psc-pill-btn">DeepThink</button>
-            <button className="psc-pill-btn psc-pill-btn--ghost">Search</button>
+            <div className="psc-view-toggle">
+              <button
+                className={`psc-view-btn ${currentView === "dashboard" ? "psc-view-btn--active" : ""}`}
+                onClick={() => setCurrentView("dashboard")}
+              >
+                Dashboard
+              </button>
+              <button
+                className={`psc-view-btn ${currentView === "chat" ? "psc-view-btn--active" : ""}`}
+                onClick={() => setCurrentView("chat")}
+              >
+                AI Chat
+              </button>
+              <div className={`psc-view-indicator ${
+                currentView === "dashboard" 
+                  ? "psc-view-indicator--dashboard" 
+                  : "psc-view-indicator--chat"
+              }`} />
+            </div>
           </div>
         </header>
 
-        {/* Chat panel */}
-        <main className="psc-main">
-          <div className="psc-chat-card">
-            <div className="psc-chat-scroll">
-              {isLoadingHistory && <div className="psc-empty-state">Loading history...</div>}
-              
-              {!isLoadingHistory && messages.length === 0 && (
-                <div className="psc-empty-state">
-                  Start a new conversation to begin.
-                </div>
-              )}
-
-              {messages.map((msg) => (
-                <div
-                  key={msg.id}
-                  className={`psc-message psc-message--${msg.role}`}
-                >
-                  <div className="psc-message-bubble">{msg.content}</div>
-                </div>
-              ))}
-            </div>
-
-            {/* Input */}
-            <form className="psc-input-row" onSubmit={sendMessage}>
-              <input
-                className="psc-input"
-                placeholder="Ask about your products or Reddit reviews…"
-                value={input}
-                onChange={(e) => setInput(e.target.value)}
-                disabled={isSending}
-              />
-              <button
-                type="submit"
-                className="psc-send-btn"
-                disabled={!input.trim() || isSending}
-              >
-                {isSending ? (
-                  <span className="psc-spinner" />
-                ) : (
-                  <span className="psc-send-arrow">↑</span>
+        {/* Main content - conditional rendering */}
+        {currentView === "chat" ? (
+          // Chat panel
+          <main className="psc-main">
+            <div className="psc-chat-card">
+              <div className="psc-chat-scroll">
+                {isLoadingHistory && <div className="psc-empty-state">Loading history...</div>}
+                
+                {!isLoadingHistory && messages.length === 0 && (
+                  <div className="psc-empty-state">
+                    Start a new conversation to begin.
+                  </div>
                 )}
-              </button>
-            </form>
-          </div>
-        </main>
+
+                {messages.map((msg) => (
+                  <div
+                    key={msg.id}
+                    className={`psc-message psc-message--${msg.role}`}
+                  >
+                    <div className="psc-message-bubble">{msg.content}</div>
+                  </div>
+                ))}
+              </div>
+
+              {/* Input */}
+              <form className="psc-input-row" onSubmit={sendMessage}>
+                <input
+                  className="psc-input"
+                  placeholder="Ask about your products or Reddit reviews…"
+                  value={input}
+                  onChange={(e) => setInput(e.target.value)}
+                  disabled={isSending}
+                />
+                <button
+                  type="submit"
+                  className="psc-send-btn"
+                  disabled={!input.trim() || isSending}
+                >
+                  {isSending ? (
+                    <span className="psc-spinner" />
+                  ) : (
+                    <span className="psc-send-arrow">↑</span>
+                  )}
+                </button>
+              </form>
+            </div>
+          </main>
+        ) : (
+          // Dashboard panel
+          <main className="psc-main">
+            <div className="psc-dashboard-container">
+              {!selectedProduct ? (
+                <>
+                  {/* Top: Textual Insights */}
+                  <div className="psc-dashboard-section psc-dashboard-insights">
+                    <h3>Select a Product to View Analytics</h3>
+                    <div className="psc-insights-grid">
+                      <div className="psc-insight-card">
+                        <div className="psc-insight-label">Total Products</div>
+                        <div className="psc-insight-value">{products.length}</div>
+                      </div>
+                      <div className="psc-insight-card">
+                        <div className="psc-insight-label">Status</div>
+                        <div className="psc-insight-value">Ready</div>
+                      </div>
+                    </div>
+                  </div>
+
+                  {/* Middle: Product Grid */}
+                  <div className="psc-dashboard-section psc-dashboard-products">
+                    <h3>Your Products</h3>
+                    <div className="psc-product-grid">
+                      {products.length === 0 ? (
+                        <div className="psc-empty-state">No products found</div>
+                      ) : (
+                        products.map((product) => (
+                          <button
+                            key={product.id}
+                            className={`psc-product-card ${selectedProduct === product.id ? "psc-product-card--active" : ""}`}
+                            onClick={() => setSelectedProduct(product.id)}
+                          >
+                            <div className="psc-product-icon">📦</div>
+                            <div className="psc-product-name">{product.name}</div>
+                          </button>
+                        ))
+                      )}
+                    </div>
+
+                    {/* Search Bar */}
+                    <div className="psc-search-wrapper">
+                      <input
+                        type="text"
+                        className="psc-search-bar"
+                        placeholder="Search products..."
+                      />
+                      <span className="psc-search-icon">🔍</span>
+                    </div>
+                  </div>
+                </>
+              ) : (
+                <>
+                  {/* Back button and product title */}
+                  <div className="psc-dashboard-header">
+                    <button
+                      className="psc-back-btn"
+                      onClick={() => {
+                        setSelectedProduct(null);
+                        setProductSummary(null);
+                      }}
+                    >
+                      ← Back to Products
+                    </button>
+                    <h2>{productSummary?.product_name || "Loading..."}</h2>
+                  </div>
+
+                  {/* Top: Insights from Real Data */}
+                  {isLoadingSummary ? (
+                    <div className="psc-empty-state">Loading product insights...</div>
+                  ) : productSummary ? (
+                    <>
+                      <div className="psc-dashboard-section psc-dashboard-insights">
+                        <h3>Product Insights</h3>
+                        <div className="psc-insights-grid">
+                          <div className="psc-insight-card">
+                            <div className="psc-insight-label">Selected Product</div>
+                            <div className="psc-insight-value">
+                              {selectedProduct != null
+                                ? products.find((p) => p.id === selectedProduct)?.name ?? "—"
+                                : "None"}
+                            </div>
+                          </div>
+                          <div className="psc-insight-card">
+                            <div className="psc-insight-label">Total Reviews (analyzed)</div>
+                            <div className="psc-insight-value">{totalReviews}</div>
+                          </div>
+                          <div className="psc-insight-card">
+                            <div className="psc-insight-label">Avg LLM Confidence</div>
+                            <div className="psc-insight-value">{avgConfidenceDisplay}</div>
+                          </div>
+                          <div className="psc-insight-card">
+                            <div className="psc-insight-label">Top Sentiment / Complaint</div>
+                            <div className="psc-insight-value">
+                              {topSentiment} {topComplaint !== "N/A" ? `· ${topComplaint}` : ""}
+                            </div>
+                          </div>
+                        </div>
+                      </div>
+
+                      {/* Bottom: Real Charts */}
+                      <div className="psc-dashboard-section psc-dashboard-charts">
+                        <h3>Analytics</h3>
+                        <div className="psc-charts-grid">
+                          <div className="psc-chart-placeholder">
+                            <div className="psc-chart-label">Sentiment Distribution</div>
+                            {isLoadingSummary ? (
+                              <div>Loading summary…</div>
+                            ) : !productSummary || productSummary.total_reviews === 0 ? (
+                              <div>No analyzed reviews yet.</div>
+                            ) : (
+                              <ResponsiveContainer width="100%" height={220}>
+                                <PieChart>
+                                  <RechartsTooltip />
+                                  <Pie
+                                    data={sentimentChartData}
+                                    dataKey="value"
+                                    nameKey="name"
+                                    innerRadius={40}
+                                    outerRadius={80}
+                                    paddingAngle={3}
+                                    label={({ name, value }) => `${name}: ${value}`}
+                                  >
+                                    {sentimentChartData.map((_, index) => (
+                                      <Cell key={`cell-${index}`} fill={SENTIMENT_COLORS[index % SENTIMENT_COLORS.length]} />
+                                    ))}
+                                  </Pie>
+                                </PieChart>
+                              </ResponsiveContainer>
+                            )}
+                          </div>
+
+                          <div className="psc-chart-placeholder">
+                            <div className="psc-chart-label">Reviews Over Time</div>
+                            {isLoadingTimeSeries ? (
+                              <div>Loading time series…</div>
+                            ) : sentimentOverTimeChartData.length === 0 ? (
+                              <div>No time series data yet.</div>
+                            ) : (
+                              <ResponsiveContainer width="100%" height={220}>
+                                <LineChart data={sentimentOverTimeChartData}>
+                                  <CartesianGrid strokeDasharray="3 3" opacity={0.3} />
+                                  <XAxis dataKey="date" />
+                                  <YAxis allowDecimals={false} />
+                                  <RechartsTooltip />
+                                  <Line
+                                    type="monotone"
+                                    dataKey="positive"
+                                    stroke="#22c55e"
+                                    strokeWidth={2}
+                                    dot={false}
+                                  />
+                                  <Line
+                                    type="monotone"
+                                    dataKey="neutral"
+                                    stroke="#9ca3af"
+                                    strokeWidth={2}
+                                    dot={false}
+                                  />
+                                  <Line
+                                    type="monotone"
+                                    dataKey="negative"
+                                    stroke="#f97373"
+                                    strokeWidth={2}
+                                    dot={false}
+                                  />
+                                </LineChart>
+                              </ResponsiveContainer>
+                            )}
+                          </div>
+                        </div>
+
+                        {/* Complaint Categories Chart */}
+                        {productSummary && productSummary.total_reviews > 0 && (
+                          <div className="psc-dashboard-section">
+                            <h3>Top Complaint Categories</h3>
+                            <div className="psc-chart-placeholder">
+                              {isLoadingSummary ? (
+                                <div>Loading complaints…</div>
+                              ) : complaintChartData.length === 0 ? (
+                                <div>No clear complaint categories detected.</div>
+                              ) : (
+                                <ResponsiveContainer width="100%" height={220}>
+                                  <BarChart data={complaintChartData}>
+                                    <XAxis dataKey="name" />
+                                    <YAxis allowDecimals={false} />
+                                    <RechartsTooltip />
+                                    <Bar dataKey="value" fill={COMPLAINT_COLOR} radius={[4, 4, 0, 0]} />
+                                  </BarChart>
+                                </ResponsiveContainer>
+                              )}
+                            </div>
+                          </div>
+                        )}
+
+                        {/* Recent Reviews / Comments Section */}
+                        {productSummary && (
+                          <div className="psc-dashboard-section psc-reviews-section">
+                            <h3>Recent Reviews</h3>
+                            <div className="psc-reviews-grid">
+                              {productSummary.recent_examples.positive.length > 0 && (
+                                <div className="psc-review-group">
+                                  <div className="psc-review-sentiment-header psc-positive">Positive</div>
+                                  <div className="psc-review-list">
+                                    {productSummary.recent_examples.positive.slice(0, 2).map((comment) => (
+                                      <div key={comment.comment_id} className="psc-review-card">
+                                        <div className="psc-review-body">{comment.body}</div>
+                                        {comment.confidence != null && (
+                                          <div className="psc-review-confidence">
+                                            Confidence: {(comment.confidence * 100).toFixed(0)}%
+                                          </div>
+                                        )}
+                                      </div>
+                                    ))}
+                                  </div>
+                                </div>
+                              )}
+
+                              {productSummary.recent_examples.neutral.length > 0 && (
+                                <div className="psc-review-group">
+                                  <div className="psc-review-sentiment-header psc-neutral">Neutral</div>
+                                  <div className="psc-review-list">
+                                    {productSummary.recent_examples.neutral.slice(0, 2).map((comment) => (
+                                      <div key={comment.comment_id} className="psc-review-card">
+                                        <div className="psc-review-body">{comment.body}</div>
+                                        {comment.confidence != null && (
+                                          <div className="psc-review-confidence">
+                                            Confidence: {(comment.confidence * 100).toFixed(0)}%
+                                          </div>
+                                        )}
+                                      </div>
+                                    ))}
+                                  </div>
+                                </div>
+                              )}
+
+                              {productSummary.recent_examples.negative.length > 0 && (
+                                <div className="psc-review-group">
+                                  <div className="psc-review-sentiment-header psc-negative">Negative</div>
+                                  <div className="psc-review-list">
+                                    {productSummary.recent_examples.negative.slice(0, 2).map((comment) => (
+                                      <div key={comment.comment_id} className="psc-review-card">
+                                        <div className="psc-review-body">{comment.body}</div>
+                                        {comment.confidence != null && (
+                                          <div className="psc-review-confidence">
+                                            Confidence: {(comment.confidence * 100).toFixed(0)}%
+                                          </div>
+                                        )}
+                                      </div>
+                                    ))}
+                                  </div>
+                                </div>
+                              )}
+                            </div>
+                          </div>
+                        )}
+
+                        {/* Comparison Section */}
+                        {productSummary && (
+                          <div className="psc-comparison-box">
+                            <div className="psc-comparison-header">
+                              <h3>Product Comparison</h3>
+                            </div>
+                            <div className="psc-comparison-row">
+                              <div className="psc-comparison-product">
+                                <div className="psc-comparison-product-name">Current: {productSummary.product_name}</div>
+                                <div className="psc-comparison-stats">
+                                  <span className="psc-comparison-stat">{totalReviews} reviews</span>
+                                  <span className="psc-comparison-stat">{avgConfidenceDisplay} confidence</span>
+                                  <span className="psc-comparison-stat">{topSentiment}</span>
+                                </div>
+                              </div>
+                              <div className="psc-comparison-divider" />
+                              {comparisonProduct && (
+                                <div className="psc-comparison-product">
+                                  <div className="psc-comparison-product-name">Compared: {comparisonProduct.name}</div>
+                                  <div className="psc-comparison-stats">
+                                    <span className="psc-comparison-stat">{comparisonSummary?.total_reviews ?? 0} reviews</span>
+                                    <span className="psc-comparison-stat">
+                                      {comparisonSummary?.avg_confidence != null
+                                        ? `${(comparisonSummary.avg_confidence * 100).toFixed(1)}%`
+                                        : "N/A"}
+                                    </span>
+                                    <span className="psc-comparison-stat">
+                                      {comparisonSummary?.total_reviews && comparisonSummary.total_reviews > 0
+                                        ? Object.entries(comparisonSummary.sentiment_distribution ?? {}).reduce(
+                                            (max, [sentiment, count]) => (count > max.count ? { sentiment, count } : max),
+                                            { sentiment: "N/A", count: 0 }
+                                          ).sentiment
+                                        : "N/A"}
+                                    </span>
+                                  </div>
+                                </div>
+                              )}
+                            </div>
+                          </div>
+                        )}
+                      </div>
+                    </>
+                  ) : (
+                    <div className="psc-empty-state">Failed to load product summary</div>
+                  )}
+                </>
+              )}
+            </div>
+          </main>
+        )}
       </div>
     </div>
   );

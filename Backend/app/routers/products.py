@@ -184,3 +184,69 @@ def get_product_summary(product_id: int, db: Session = Depends(get_db)):
     )
 
 
+@router.get("/{product_id}/sentiment_over_time")
+def get_sentiment_over_time(product_id: int, db: Session = Depends(get_db)):
+    """
+    Returns daily counts of positive / neutral / negative sentiments
+    for the given product, based on CommentAnalysis + Comment.created_at.
+    
+    Output shape:
+    [
+        { "date": "2025-01-01", "positive": 2, "neutral": 1, "negative": 0 },
+        ...
+    ]
+    """
+    product = db.query(Product).filter(Product.id == product_id).first()
+    if not product:
+        raise HTTPException(status_code=404, detail="Product not found")
+
+    # Group by DATE(comment.created_at) and sentiment
+    rows = (
+        db.query(
+            func.date(Comment.created_at).label("day"),
+            CommentAnalysis.sentiment,
+            func.count(CommentAnalysis.id).label("count"),
+        )
+        .join(Comment, CommentAnalysis.comment_id == Comment.id)
+        .join(Post, Comment.post_id == Post.id)
+        .filter(
+            Post.product_id == product_id,
+            Comment.created_at.isnot(None),
+        )
+        .group_by("day", CommentAnalysis.sentiment)
+        .order_by("day")
+        .all()
+    )
+
+    # Aggregate into a dict keyed by date
+    data: dict[str, dict[str, int]] = {}
+
+    for day, sentiment, count in rows:
+        if day is None:
+            continue
+        day_str = str(day)
+
+        if day_str not in data:
+            data[day_str] = {"positive": 0, "neutral": 0, "negative": 0}
+
+        key = (sentiment or "").lower()
+        if key not in ["positive", "neutral", "negative"]:
+            # Treat unknown/None as neutral or ignore; here we ignore
+            continue
+
+        data[day_str][key] += int(count)
+
+    # Convert to sorted list
+    result = []
+    for day_str in sorted(data.keys()):
+        day_counts = data[day_str]
+        result.append(
+            {
+                "date": day_str,
+                "positive": day_counts.get("positive", 0),
+                "neutral": day_counts.get("neutral", 0),
+                "negative": day_counts.get("negative", 0),
+            }
+        )
+
+    return result

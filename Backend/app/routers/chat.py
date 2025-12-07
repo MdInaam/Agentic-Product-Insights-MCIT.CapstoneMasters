@@ -191,6 +191,28 @@ def get_session_history(session_id: str, db: Session = Depends(get_db)):
         raise HTTPException(status_code=404, detail="Session not found")
     return session
 
+@router.post("/generate-title")
+def generate_chat_title():
+    """Generate a creative chat title using the LLM."""
+    try:
+        # Generate a creative title for a new chat session
+        prompt = "Generate a single short, creative, and concise title for a new chat session about product sentiment analysis. The title should be 2-4 words, catchy, and hint at insights or analysis. Reply with ONLY the title, nothing else."
+        messages = [
+            LLMMessage(role="user", content=prompt)
+        ]
+        response = generate_chat_completion(messages, temperature=0.8)
+        
+        title = response.strip()
+        # Limit to reasonable length
+        if len(title) > 50:
+            title = title[:47] + "..."
+        
+        return {"title": title}
+    except Exception as e:
+        print(f"Error generating title: {e}")
+        # Fallback to default if generation fails
+        return {"title": "New Chat"}
+
 # ---------------------------------------------------------
 # Helper: Infer current product from conversation text
 # ---------------------------------------------------------
@@ -420,7 +442,19 @@ def chat_message(request: ChatRequest, db: Session = Depends(get_db)):
                 else:
                     mentions_scrape = any(
                         kw in last_assistant_msg
-                        for kw in ["scrape", "scraping", "reddit"]
+                        for kw in ["scrape",
+                        "scraping",
+                        "reddit",
+                        "fetching the posts",
+                        "fetch the posts",
+                        "fetching posts",
+                        "fetch posts",
+                        "fetching the comments",
+                        "fetch the comments",
+                        "posts and comments",
+                        "fetching and analyzing",
+                        "fetch and analyze",
+                        "fetching the posts and comments",]
                     )
                     mentions_analysis = any(
                         kw in last_assistant_msg
