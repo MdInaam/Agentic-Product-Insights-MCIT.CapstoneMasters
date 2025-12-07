@@ -1,0 +1,35 @@
+# Python Virtual Environment (CRITICAL)
+.venv/
+Backend/.venv/
+venv/
+Backend/venv/
+
+# Large AI Models (CRITICAL)
+*.gguf
+*.bin
+Backend/app/models/LLM/*.gguf
+
+# Database
+*.db
+*.sqlite
+Backend/test.db
+
+# Python Cache (Junk files)
+__pycache__/
+*.py[cod]
+*$py.class
+
+# Node / Frontend Dependencies (CRITICAL)
+node_modules/
+Frontend/node_modules/
+Frontend/dist/
+Frontend/build/
+
+# Environment Variables (Security)
+.env
+
+# System Files
+.DS_Store
+# IDEs
+.vscode/
+.idea/
