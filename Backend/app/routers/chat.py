@@ -12,6 +12,7 @@ from sqlalchemy import desc
 
 from app.db import get_db
 from app.models.chat import ChatSession, ChatMessage as DBChatMessage
+from app.models.product import Product
 from app.schemas.chat import (
     ChatRequest, 
     ChatResponse, 
@@ -29,7 +30,8 @@ from app.agent.tools import (
     check_scrape_status, 
     trigger_scrape,
     check_analysis_status,
-    trigger_analysis
+    trigger_analysis,
+    get_product_summary
 )
 
 router = APIRouter(prefix="/chat", tags=["chat"])
@@ -41,7 +43,7 @@ router = APIRouter(prefix="/chat", tags=["chat"])
 def build_system_prompt() -> str:
     schema_text = get_db_schema_string()
     
-    return f"""You are the Product Sentiment Cloud Agent. You operate under STRICT RULES.
+    return f"""You are the Product Sentiment Agent. You operate under STRICT RULES.
 
 DATABASE SCHEMA:
 {schema_text}
@@ -58,6 +60,7 @@ YOUR TOOLS (use these for ALL data queries):
 5. check_analysis_status(product_id): Check how many comments need analysis.
 6. trigger_analysis(product_id): Run analysis on a SMALL BATCH of comments.
 7. create_product(name): Register a new product.
+8. get_product_summary(product_id): Get overall sentiment and complaint summary, plus a few example comments for that product.
 
 ═══════════════════════════════════════════════════════════════
 THE GOLDEN RULE:
@@ -139,6 +142,18 @@ CRITICAL RULES:
 7. ANALYSIS BATCHING: trigger_analysis processes ~10 comments per call.
    If the user says "yes" or "continue", ALWAYS call trigger_analysis again with the current product_id.
    NEVER say "182 pending" without calling check_analysis_status first.
+
+8. - Use get_product_summary(product_id) whenever the user asks for:
+  * overall sentiment,
+  * complaint categories,
+  * a summary or insights about the reviews,
+  * or phrases like "what do people think", "summary of feedback", "top complaints".
+
+9. PRODUCT IDS:
+   - NEVER guess a product_id.
+   - If you want to operate on the product the user is currently asking about and you don't know its id,
+     set "product_id": 0 in the tool args and the system will fill it from context.
+   - If you want a different product, you MUST call lookup_product(name) first and then use the returned id.
 """
 
 # ---------------------------------------------------------
@@ -177,8 +192,86 @@ def get_session_history(session_id: str, db: Session = Depends(get_db)):
     return session
 
 # ---------------------------------------------------------
+# Helper: Infer current product from conversation text
+# ---------------------------------------------------------
+
+def infer_current_product_from_history(db: Session, history_records: list[DBChatMessage]) -> tuple[int | None, str | None]:
+    """
+    Try to infer which product the user is talking about by scanning
+    recent messages (user + assistant) for known product names.
+    Returns (product_id, product_name) or (None, None).
+    """
+    products = db.query(Product).all()
+    if not products:
+        return None, None
+
+    # Search from most recent to oldest
+    for msg in reversed(history_records):
+        text = (msg.content or "").lower()
+        for p in products:
+            name = (p.name or "").lower()
+            if name and name in text:
+                return int(p.id), str(p.name)  # type: ignore
+
+    return None, None
+
+
+# ---------------------------------------------------------
 # Helper: Tool Execution
 # ---------------------------------------------------------
+
+def normalize_tool_args_with_context(
+    tool_name: str,
+    args: dict,
+    db: Session,
+    current_product_id: int | None,
+) -> dict:
+    """
+    For tools that operate on a product_id, ensure we never use a non-existent
+    or hallucinated product_id. If the LLM passes 0, null, or a non-existent id
+    and we have a current_product_id from history, we override with that.
+    """
+    product_tools = {
+        "check_scrape_status",
+        "trigger_scrape",
+        "check_analysis_status",
+        "trigger_analysis",
+        "get_product_summary",
+    }
+
+    if tool_name not in product_tools:
+        return args
+
+    if current_product_id is None:
+        return args
+
+    raw_pid = args.get("product_id")
+
+    # Try to interpret as int, treat invalid/None as 0
+    try:
+        pid_int = int(raw_pid) # pyright: ignore[reportArgumentType]
+    except (TypeError, ValueError):
+        pid_int = 0
+
+    # If 0 or missing → use current_product_id
+    if not pid_int:
+        args["product_id"] = current_product_id
+        print(
+            f"   [GUARD] No valid product_id provided for {tool_name}. "
+            f"Using current_product_id={current_product_id}"
+        )
+        return args
+
+    # If the id does not exist in DB → override with current_product_id
+    exists = db.query(Product.id).filter(Product.id == pid_int).first()
+    if not exists:
+        print(
+            f"   [GUARD] LLM suggested non-existent product_id={pid_int} for {tool_name}. "
+            f"Overriding with current_product_id={current_product_id}"
+        )
+        args["product_id"] = current_product_id
+
+    return args
 
 def execute_tool_call(tool_name: str, args: dict, db: Session) -> str:
     print(f"   >>> AGENT CALLING TOOL: {tool_name} with {args}")
@@ -198,10 +291,13 @@ def execute_tool_call(tool_name: str, args: dict, db: Session) -> str:
             return check_analysis_status(db, int(args.get("product_id", 0)))
         elif tool_name == "trigger_analysis":
             return trigger_analysis(db, int(args.get("product_id", 0)))
+        elif tool_name == "get_product_summary":
+            return get_product_summary(db, int(args.get("product_id", 0)))
         else:
             return json.dumps({"error": f"Unknown tool: {tool_name}"})
     except Exception as e:
         return json.dumps({"error": f"Tool execution error: {str(e)}"})
+
 
 # ---------------------------------------------------------
 # The Agent Loop
@@ -243,22 +339,11 @@ def chat_message(request: ChatRequest, db: Session = Depends(get_db)):
     # 3.5 Extract the current product context from recent history (if any)
     current_product_id: int | None = None
     current_product_name: str | None = None
-    
-    # Scan backwards through context to find the most recently mentioned product
-    for msg in reversed(history_records):
-        if str(msg.role) == "assistant":
-            # Check if this is a lookup_product tool call or result
-            content = str(msg.content)
-            if '"id":' in content and '"name":' in content and '"exists": true' in content:
-                try:
-                    data = json.loads(content)
-                    if isinstance(data, dict) and "id" in data:
-                        current_product_id = data.get("id")
-                        current_product_name = data.get("name")
-                        print(f"   [Context] Detected current product: {current_product_name} (ID: {current_product_id})")
-                        break
-                except json.JSONDecodeError:
-                    pass
+
+    current_product_id, current_product_name = infer_current_product_from_history(db, history_records)
+
+    if current_product_id and current_product_name:
+        print(f"   [Context] Detected current product from text: {current_product_name} (ID: {current_product_id})")
 
     final_reply_text = ""
     MAX_TURNS = 10  # <--- INCREASED from 5 to 10 to handle long chains
@@ -266,35 +351,137 @@ def chat_message(request: ChatRequest, db: Session = Depends(get_db)):
     # ============ ENFORCEMENT: Detect affirmative/action commands ============
     user_msg_lower = request.message.lower().strip()
     forced_tool_call: dict | None = None
-    
-    # If user sends a simple "yes/ok/continue" after discussing analysis, force trigger_analysis
-    affirmative_words = ["yes", "ok", "sure", "do it", "proceed", "continue", "go ahead", "start"]
-    is_affirmative = any(word in user_msg_lower for word in affirmative_words)
-    
-    if is_affirmative and current_product_id:
-        # Check if the last assistant message mentions analysis
-        last_assistant_msg = None
-        for msg in reversed(history_records):
-            if str(msg.role) == "assistant":
-                last_assistant_msg = str(msg.content).lower()
-                break
-        
-        if last_assistant_msg and any(kw in last_assistant_msg for kw in ["analyz", "pending", "batch"]):
-            # Force a trigger_analysis call
+
+    # 0) Explicit summary / sentiment / complaints queries → FORCE get_product_summary
+    summary_phrases = [
+        "analysis summary",
+        "sentiment summary",
+        "summary of the analysis",
+        "summary of reviews",
+        "summary of the reviews",
+        "overall sentiment",
+        "what do people think",
+        "top complaints",
+        "complaint categories",
+        "complaints summary",
+        "insights summary",
+    ]
+    wants_summary = any(phrase in user_msg_lower for phrase in summary_phrases)
+
+    if wants_summary and current_product_id:
+        forced_tool_call = {
+            "tool": "get_product_summary",
+            "args": {"product_id": current_product_id},
+        }
+        print(
+            f"   [ENFORCED] Summary query detected. "
+            f"Forcing get_product_summary for product_id {current_product_id}"
+        )
+
+    else:
+        # 1) Explicit analysis status queries → FORCE check_analysis_status
+        check_phrases = [
+            "check analysis",
+            "check the analysis",
+            "analysis status",
+            "check status",
+            "have analysis",
+            "any analysis",
+            "do we have analysis",
+            "is there analysis",
+        ]
+        wants_analysis_check = any(phrase in user_msg_lower for phrase in check_phrases)
+
+        if wants_analysis_check and current_product_id:
             forced_tool_call = {
-                "tool": "trigger_analysis",
-                "args": {"product_id": current_product_id}
+                "tool": "check_analysis_status",
+                "args": {"product_id": current_product_id},
             }
-            print(f"   [ENFORCED] Affirmative response detected. Forcing trigger_analysis for product_id {current_product_id}")
-    
-    # If we detected a current product and the user's message is action-oriented
-    # inject a helpful reminder to the LLM
-    user_msg_lower = request.message.lower()
-    if current_product_id and current_product_name:
-        if any(vague in user_msg_lower for vague in ["start the", "start it", "begin", "do it", "proceed", "continue"]):
-            reminder = f"CONTEXT REMINDER: The user is referring to the product '{current_product_name}' (ID: {current_product_id}) that was discussed earlier. Use this product_id for any operations."
-            current_context.append({"role": "user", "content": reminder})
-            print(f"   [Injected Context] {reminder}")
+            print(
+                f"   [ENFORCED] Analysis query detected. "
+                f"Forcing check_analysis_status for product_id {current_product_id}"
+            )
+
+        else:
+            # 2) Affirmative follow-up: "yes/ok/continue"
+            affirmative_words = ["yes", "ok", "sure", "do it", "proceed", "continue", "go ahead", "start", "yes please"]
+            is_affirmative = any(word in user_msg_lower for word in affirmative_words)
+
+            if is_affirmative and current_product_id:
+                # Look at the last assistant message to decide WHICH tool to trigger
+                last_assistant_msg = None
+                for msg in reversed(history_records):
+                    if str(msg.role) == "assistant":
+                        last_assistant_msg = str(msg.content).lower()
+                        break
+
+                if not last_assistant_msg:
+                    pass  # nothing to enforce
+                else:
+                    mentions_scrape = any(
+                        kw in last_assistant_msg
+                        for kw in ["scrape", "scraping", "reddit"]
+                    )
+                    mentions_analysis = any(
+                        kw in last_assistant_msg
+                        for kw in ["analyze", "analyz", "analysis", "pending", "batch"]
+                    )
+                    mentions_no_data = any(
+                        kw in last_assistant_msg
+                        for kw in ["no comments", "no data", "no analysis", "none to analyze", "do not"]
+                    )
+                    # NEW: Look for summary / sentiment / complaint wording
+                    mentions_summary = any(
+                        kw in last_assistant_msg
+                        for kw in ["sentiment", "complaint", "summary", "insights", "visualizations"]
+                    )
+
+                    # CASE 0: User is responding "yes" to a SENTIMENT/COMPLAINT SUMMARY offer
+                    if mentions_summary:
+                        forced_tool_call = {
+                            "tool": "get_product_summary",
+                            "args": {"product_id": current_product_id},
+                        }
+                        print(
+                            f"   [ENFORCED] Affirmative after summary offer. "
+                            f"Forcing get_product_summary for product_id {current_product_id}"
+                        )
+
+                    # CASE 1: Last message says we have NO DATA and suggests scraping
+                    # e.g. "There are no comments... Should I scrape from Reddit?"
+                    elif mentions_scrape and mentions_no_data:
+                        forced_tool_call = {
+                            "tool": "trigger_scrape",
+                            "args": {"product_id": current_product_id},
+                        }
+                        print(
+                            f"   [ENFORCED] Affirmative after 'no data -> scrape' suggestion. "
+                            f"Forcing trigger_scrape for product_id {current_product_id}"
+                        )
+
+                    # CASE 2: Last message talks about ANALYZING comments
+                    # e.g. "We scraped X posts... should I analyze the comments?"
+                    elif mentions_analysis:
+                        forced_tool_call = {
+                            "tool": "trigger_analysis",
+                            "args": {"product_id": current_product_id},
+                        }
+                        print(
+                            f"   [ENFORCED] Affirmative after analysis suggestion. "
+                            f"Forcing trigger_analysis for product_id {current_product_id}"
+                        )
+
+                    # CASE 3: Only scraping is mentioned (no analysis wording)
+                    # e.g. "Should I scrape Reddit for this product?"
+                    elif mentions_scrape:
+                        forced_tool_call = {
+                            "tool": "trigger_scrape",
+                            "args": {"product_id": current_product_id},
+                        }
+                        print(
+                            f"   [ENFORCED] Affirmative after scrape suggestion. "
+                            f"Forcing trigger_scrape for product_id {current_product_id}"
+                        )
     
     print(f"--- STARTING AGENT LOOP (User: {request.message}) ---")
 
@@ -304,9 +491,17 @@ def chat_message(request: ChatRequest, db: Session = Depends(get_db)):
             print(f"   [Turn {turn+1}] Executing forced tool call...")
             tool_name = forced_tool_call.get("tool")
             tool_args = forced_tool_call.get("args", {})
-            
+
+            # Normalize args with context (extra safety, usually a no-op here)
+            tool_args = normalize_tool_args_with_context(
+                str(tool_name),
+                dict(tool_args),
+                db,
+                current_product_id,
+            )
+
             # Execute the tool
-            tool_result_json = execute_tool_call(tool_name, tool_args, db) # type: ignore
+            tool_result_json = execute_tool_call(tool_name, tool_args, db)  # type: ignore
             
             # Add to context
             tool_call_json = json.dumps(forced_tool_call)
@@ -357,9 +552,18 @@ def chat_message(request: ChatRequest, db: Session = Depends(get_db)):
         if is_tool_call:
             tool_name = tool_data.get("tool")
             tool_args = tool_data.get("args", {})
-            
+
+            # Normalize args with context to avoid product_id hallucinations
+            tool_args = normalize_tool_args_with_context(
+                str(tool_name),
+                dict(tool_args),
+                db,
+                current_product_id,
+            )
+
             # C. Execute Tool
-            tool_result_json = execute_tool_call(tool_name, tool_args, db) # type: ignore
+            tool_result_json = execute_tool_call(tool_name, tool_args, db)  # type: ignore
+
             
             # D. Update Context
             current_context.append({"role": "assistant", "content": cleaned_response})

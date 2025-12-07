@@ -240,17 +240,36 @@ def trigger_analysis(db: Session, product_id: int) -> str:
     """
     Triggers analysis for a batch of pending comments.
     """
-    # 1. Get TOTAL pending count (The Truth)
-    total_pending = (
+    # Count total comments for this product
+    total_comments = (
         db.query(Comment)
         .join(Post, Comment.post_id == Post.id)
-        .filter(Post.product_id == product_id, Comment.comment_analysis_status == "pending")
+        .filter(Post.product_id == product_id)
         .count()
     )
 
-    if total_pending == 0:
-        # Generate summary if done
-        sentiment_stats = (
+    # Count pending comments
+    pending_q = (
+        db.query(Comment)
+        .join(Post, Comment.post_id == Post.id)
+        .filter(
+            Post.product_id == product_id,
+            Comment.comment_analysis_status == "pending",
+        )
+    )
+    pending_count = pending_q.count()
+
+    if total_comments == 0:
+        # Nothing scraped yet
+        return json.dumps({
+            "status": "empty",
+            "message": "No comments found for this product. Please run scraping first.",
+            "stats": {}
+        })
+
+    if pending_count == 0:
+        # There are comments, but none pending -> compute stats from CommentAnalysis
+        sentiment_counts = (
             db.query(CommentAnalysis.sentiment, func.count(CommentAnalysis.id))
             .join(Comment, CommentAnalysis.comment_id == Comment.id)
             .join(Post, Comment.post_id == Post.id)
@@ -258,10 +277,13 @@ def trigger_analysis(db: Session, product_id: int) -> str:
             .group_by(CommentAnalysis.sentiment)
             .all()
         )
+
+        stats = {sent or "unknown": count for sent, count in sentiment_counts}
+
         return json.dumps({
-            "status": "complete", 
-            "message": "All comments are analyzed.",
-            "stats": {s[0]: s[1] for s in sentiment_stats}
+            "status": "complete",
+            "message": "All scraped comments for this product are already analyzed.",
+            "stats": stats,
         })
 
     # 2. Process a BATCH (limit 10 to keep chat responsive)
@@ -303,7 +325,7 @@ def trigger_analysis(db: Session, product_id: int) -> str:
     db.commit()
     
     # 3. Calculate REAL remaining
-    remaining = total_pending - processed_count
+    remaining = pending_count - processed_count
     
     return json.dumps({
         "status": "batch_complete",  # Explicit: This batch is over.
@@ -311,3 +333,146 @@ def trigger_analysis(db: Session, product_id: int) -> str:
         "remaining_pending": remaining,
         "instruction": "To process more, call this tool again." # Direct command to LLM
     })
+
+
+def get_product_summary(db: Session, product_id: int) -> str:
+    """
+    Aggregates sentiment + complaint stats for a product based on CommentAnalysis.
+    Returns a JSON string with counts, avg confidence, and a few recent example comments.
+    """
+    product = db.query(Product).filter(Product.id == product_id).first()
+    if not product:
+        return json.dumps({"error": "Product not found"})
+
+    # Base query: all analyses for this product
+    analysis_q = (
+        db.query(CommentAnalysis)
+        .join(Comment, CommentAnalysis.comment_id == Comment.id)
+        .join(Post, Comment.post_id == Post.id)
+        .filter(Post.product_id == product_id)
+    )
+
+    total_reviews = analysis_q.count()
+
+    sentiment_distribution = {
+        "positive": 0,
+        "neutral": 0,
+        "negative": 0,
+        "unknown": 0,
+    }
+
+    complaint_counts = {
+        "breakouts": 0,
+        "irritation": 0,
+        "smell": 0,
+        "texture": 0,
+        "packaging": 0,
+        "price": 0,
+        "other": 0,
+    }
+
+    avg_confidence = None
+
+    if total_reviews > 0:
+        # Sentiment distribution
+        sentiment_rows = (
+            db.query(CommentAnalysis.sentiment, func.count(CommentAnalysis.id))
+            .join(Comment, CommentAnalysis.comment_id == Comment.id)
+            .join(Post, Comment.post_id == Post.id)
+            .filter(Post.product_id == product_id)
+            .group_by(CommentAnalysis.sentiment)
+            .all()
+        )
+
+        for sentiment, count in sentiment_rows:
+            key = (sentiment or "unknown").lower()
+            if key in sentiment_distribution:
+                sentiment_distribution[key] += count
+            else:
+                sentiment_distribution["unknown"] += count
+
+        # Complaint category counts
+        complaint_rows = (
+            db.query(CommentAnalysis.complaint_category, func.count(CommentAnalysis.id))
+            .join(Comment, CommentAnalysis.comment_id == Comment.id)
+            .join(Post, Comment.post_id == Post.id)
+            .filter(Post.product_id == product_id)
+            .group_by(CommentAnalysis.complaint_category)
+            .all()
+        )
+
+        for category, count in complaint_rows:
+            if category is None:
+                continue
+            key = category.lower()
+            if key in complaint_counts:
+                complaint_counts[key] += count
+            else:
+                complaint_counts["other"] += count
+
+        # Average confidence
+        avg_conf_val = (
+            db.query(func.avg(CommentAnalysis.confidence))
+            .join(Comment, CommentAnalysis.comment_id == Comment.id)
+            .join(Post, Comment.post_id == Post.id)
+            .filter(Post.product_id == product_id)
+            .scalar()
+        )
+        if avg_conf_val is not None:
+            try:
+                avg_confidence = float(avg_conf_val)
+            except (TypeError, ValueError):
+                avg_confidence = None
+
+    # Recent example comments per sentiment (up to 3 each)
+    examples_by_sentiment: dict[str, list[dict]] = {
+        "positive": [],
+        "neutral": [],
+        "negative": [],
+    }
+
+    if total_reviews > 0:
+        for s in ["positive", "neutral", "negative"]:
+            rows = (
+                db.query(CommentAnalysis, Comment)
+                .join(Comment, CommentAnalysis.comment_id == Comment.id)
+                .join(Post, Comment.post_id == Post.id)
+                .filter(
+                    Post.product_id == product_id,
+                    CommentAnalysis.sentiment == s,
+                )
+                .order_by(Comment.created_at.desc())
+                .limit(3)
+                .all()
+            )
+
+            examples: list[dict] = []
+            for analysis, comment in rows:
+                examples.append(
+                    {
+                        "comment_id": comment.id,
+                        "body": comment.body or "",
+                        "sentiment": analysis.sentiment or s,
+                        "complaint_category": analysis.complaint_category,
+                        "confidence": analysis.confidence,
+                        "created_at": comment.created_at.isoformat() if comment.created_at else None,
+                    }
+                )
+
+            examples_by_sentiment[s] = examples
+
+    return json.dumps(
+        {
+            "product_id": product_id,
+            "product_name": str(product.name),
+            "total_reviews": total_reviews,
+            "sentiment_distribution": sentiment_distribution,
+            "complaint_counts": complaint_counts,
+            "avg_confidence": avg_confidence,
+            "recent_examples": examples_by_sentiment,
+        },
+        default=str,
+    )
+
+
+

@@ -124,61 +124,156 @@ def generate_chat_completion(
 def analyze_comment_with_llm(comment_text: str, product_name: str) -> Dict[str, Any]:
     """
     Uses the local Qwen model to analyze a single comment.
-    Checks if the comment is RELEVANT to product_name.
-    Returns dict with 'action'="keep"|"delete" and analysis fields.
+    Keeps ONLY comments that:
+      - Are about the target product, AND
+      - Contain a real personal review/experience/result.
+    Everything else (questions, advice, off-topic) is deleted.
+    Returns dict with 'action' = "keep" | "delete" and analysis fields.
     """
-    
-    # 1. Robust prompt with RELEVANCE CHECK
-    system_prompt = (
-        f"You are a strict data cleaning and analysis assistant. "
-        f"The user is analyzing reviews for the product: '{product_name}'.\n\n"
-        "Your Task:\n"
-        "1. Check Relevance: Is the comment discussing '{product_name}' (or 'it', 'this', 'the product')? "
-        "If the user is discussing a completely different medication/routine (e.g., Spiro, Accutane, Tret) "
-        "without mentioning '{product_name}', mark it as IRRELEVANT.\n"
-        "2. If RELEVANT--> THEN MAKE ONE FINAL JUDGEMENT--> Is the comment a review of '{product_name}' --> IF YES THEN --> Extract sentiment, complaint, and confidence. ---> If No then mark it as IRRELEVANT.\n\n"
-        "Return ONLY a raw JSON object. Do not output markdown or <think> tags.\n"
-        "Format if IRRELEVANT:\n"
-        "{\"action\": \"delete\", \"reason\": \"discussing Spiro/Accutane instead of target\"}\n\n"
-        "Format if RELEVANT:\n"
-        "{\"action\": \"keep\", \"sentiment\": \"positive\"|\"negative\"|\"neutral\", "
-        "\"complaint_category\": \"breakouts\"|\"irritation\"|\"smell\"|\"texture\"|\"packaging\"|\"price\"|null, "
-        "\"confidence\": 0.0-1.0, \"reason\": \"short reason\"}"
-    )
+
+    # ---------------------------------------------------------
+    # 0) Cheap heuristic: pure questions with no "I/my/me" are NOT reviews
+    # ---------------------------------------------------------
+    norm = comment_text.lower().strip()
+    # Remove most punctuation for simpler matching
+    norm_clean = re.sub(r"[^a-z0-9?\s]", " ", norm)
+
+    # If it's clearly a question and there's no first-person mention,
+    # treat it as a non-review info request.
+    if "?" in norm_clean and not re.search(r"\b(i|my|me|i'm|i’ve|i'd)\b", norm_clean):
+        return {
+            "action": "delete",
+            "sentiment": None,
+            "complaint_category": None,
+            "confidence": 0.0,
+            "analysis_json": {
+                "action": "delete",
+                "reason": "question or info request about the product, no personal experience/review"
+            },
+        }
+
+    # ---------------------------------------------------------
+    # 1) Robust prompt with RELEVANCE + REVIEW CHECK
+    # ---------------------------------------------------------
+    system_prompt = """
+        You are a strict data cleaning and analysis assistant.
+        The user is analyzing REVIEWS for the product: '{product_name}'.
+
+        Your job is to decide whether a Reddit comment should be KEPT as a true review,
+        or DELETED as noise. Then, if kept, classify sentiment and complaint.
+
+        Step 1 – Product relevance:
+        - A comment is RELEVANT only if it is clearly about this specific product
+        ('{product_name}') or refers to it with words like "it", "this", "the product"
+        in a context that clearly means this product.
+        - If the comment is mainly about a DIFFERENT product/medication/routine
+        (e.g. Spiro, Accutane, Tret, some other serum) and not really about this product,
+        treat it as IRRELEVANT.
+
+        Step 2 – Is it a REAL REVIEW/EXPERIENCE?
+        - KEEP only if the author describes their own experience, results, reaction,
+        or opinion about using the product.
+        - Examples of KEEP:
+        * "It broke me out so badly after 2 weeks."
+        * "No smell at all and my skin looks brighter."
+        * "The texture is really sticky and pills under makeup."
+        - DELETE if the comment is only:
+        * A question, such as: "Does the niacinamide one have a strong smell?"
+        * A general info request: "Is this safe?", "Should I buy it?"
+        * Routine planning/advice without personal results:
+            "Can I use it with X?", "Any recommendations for my routine?"
+        * Meta / jokes / off-topic chatter.
+
+        If the comment is NOT about this product OR is NOT a true review/experience,
+        you must return action = "delete".
+
+        Step 3 – If you KEEP the comment:
+        - sentiment:
+        * "positive" → satisfied, good results, likes the product overall.
+        * "negative" → complaints, side effects, bad results, regret.
+        * "neutral"  → mixed feelings or mostly descriptive but still based on experience.
+        - complaint_category (if there is a clear issue):
+        * "breakouts", "irritation", "smell", "texture", "packaging", "price", or null.
+        - confidence: a number between 0.0 and 1.0.
+
+        OUTPUT FORMAT (JSON ONLY, no markdown, no <think> tags):
+
+        If you DELETE:
+        {{
+            "action": "delete",
+            "sentiment": null,
+            "complaint_category": null,
+            "confidence": 0.9,
+            "reason": "short reason"
+        }}
+
+        If you KEEP:
+        {{
+            "action": "keep",
+            "sentiment": "positive" | "neutral" | "negative",
+            "complaint_category": "breakouts" | "irritation" | "smell" |
+                                "texture" | "packaging" | "price" | null,
+            "confidence": 0.0-1.0,
+            "reason": "short reason"
+        }}
+    """.format(product_name=product_name)
 
     messages: List[ChatMessage] = [
         {"role": "system", "content": system_prompt},
         {"role": "user", "content": f"COMMENT: {comment_text}"},
     ]
 
-    # 2. Get raw text (1024 tokens to allow thinking space)
-    raw_response = generate_chat_completion(messages, max_tokens=1024, temperature=0.1)
+    # 2) Get raw text (allow some room for reasoning)
+    raw_response = generate_chat_completion(
+        messages,
+        max_tokens=1024,
+        temperature=0.1,
+    )
 
-    # 3. Clean up potential markdown formatting
+    # 3) Strip markdown fences and any <think> tags if the model leaks them
     cleaned_response = re.sub(r"```json\s*", "", raw_response)
-    cleaned_response = re.sub(r"```", "", cleaned_response).strip()
+    cleaned_response = re.sub(r"```", "", cleaned_response)
+    cleaned_response = re.sub(r"<think>.*?</think>", "", cleaned_response, flags=re.DOTALL)
+    cleaned_response = cleaned_response.strip()
 
-    # 4. Parse JSON
+    # 4) Parse JSON (conservative: default to DELETE on failure)
     try:
         data = json.loads(cleaned_response)
-        
-        # Default fallback values
-        action = data.get("action", "keep") # default to keep if unsure
-        
+
+        action = str(data.get("action", "")).lower()
+        if action not in ("keep", "delete"):
+            action = "delete"
+
+        if action == "delete":
+            sentiment = None
+            complaint_category = None
+        else:
+            sentiment = data.get("sentiment")
+            complaint_category = data.get("complaint_category")
+
+        confidence_val = data.get("confidence", 0.0)
+        try:
+            confidence = float(confidence_val)
+        except (TypeError, ValueError):
+            confidence = 0.0
+
         return {
             "action": action,
-            "sentiment": data.get("sentiment", "neutral"),
-            "complaint_category": data.get("complaint_category"),
-            "confidence": float(data.get("confidence", 0.0)),
-            "analysis_json": data
+            "sentiment": sentiment,
+            "complaint_category": complaint_category,
+            "confidence": confidence,
+            "analysis_json": data,
         }
 
     except json.JSONDecodeError:
         print(f"LLM JSON PARSE ERROR. Raw output:\n{raw_response}")
         return {
-            "action": "keep", 
-            "sentiment": "neutral",
+            "action": "delete",
+            "sentiment": None,
             "complaint_category": None,
             "confidence": 0.0,
-            "analysis_json": {"error": "Failed to parse LLM output", "raw": raw_response}
+            "analysis_json": {
+                "error": "Failed to parse LLM output",
+                "raw": raw_response,
+            },
         }

@@ -99,8 +99,8 @@ def score_post(post: Dict, product_name_tokens: List[str]) -> int:
     # If the product is NOT in the title, and only weakly in the body, penalize it.
     total_relevance = title_relevance * 2 + body_relevance
 
-    if total_relevance == 0:
-        return -100  # Penalize effectively removing it if product not mentioned
+    if title_relevance == 0 and body_relevance == 0:
+        return -100
 
     return keyword_score + total_relevance
 
