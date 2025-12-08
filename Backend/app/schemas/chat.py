@@ -10,6 +10,7 @@ class ChatMessageRead(BaseModel):
     content: str
     created_at: datetime
     meta_json: Optional[str] = None
+    product_summary: Optional[Dict[str, Any]] = None
 
     class Config:
         from_attributes = True

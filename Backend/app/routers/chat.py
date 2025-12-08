@@ -5,7 +5,7 @@ import json
 import calendar
 import re
 from datetime import datetime
-from typing import List, Literal, Optional
+from typing import Any, List, Literal, Optional
 
 
 from fastapi import APIRouter, Depends, HTTPException
@@ -19,6 +19,7 @@ from app.schemas.chat import (
     ChatRequest, 
     ChatResponse, 
     ChatSessionRead, 
+    ChatMessageRead,
     CreateSessionRequest
 )
 from app.llm.client import generate_chat_completion, ChatMessage as LLMMessage
@@ -277,7 +278,21 @@ def get_session_history(session_id: str, db: Session = Depends(get_db)):
     session = db.query(ChatSession).filter(ChatSession.id == session_id).first()
     if not session:
         raise HTTPException(status_code=404, detail="Session not found")
-    return session
+    session_read = ChatSessionRead.from_orm(session)
+
+    enhanced_messages: list[ChatMessageRead] = []
+    for msg in session.messages:
+        msg_read = ChatMessageRead.from_orm(msg)
+        if msg.meta_json:
+            try:
+                meta_payload = json.loads(msg.meta_json)
+            except json.JSONDecodeError:
+                meta_payload = {}
+            msg_read.product_summary = meta_payload.get("product_summary")
+        enhanced_messages.append(msg_read)
+
+    session_read.messages = enhanced_messages
+    return session_read
 
 @router.patch("/sessions/{session_id}/title", response_model=ChatSessionRead)
 def update_session_title(session_id: str, title: str, db: Session = Depends(get_db)):
@@ -1038,17 +1053,6 @@ def chat_message(request: ChatRequest, db: Session = Depends(get_db)):
         })
         final_reply_text = generate_chat_completion(current_context, max_tokens=1024, temperature=0.7)
 
-    # 5. Save Assistant Reply
-    asst_msg_id = str(uuid.uuid4())
-    asst_msg = DBChatMessage(
-        id=asst_msg_id,
-        session_id=str(session.id),
-        role="assistant",
-        content=final_reply_text
-    )
-    db.add(asst_msg)
-    db.commit()
-
     # NEW: try to parse product summary JSON if present
     summary_payload = None
     if last_summary_json:
@@ -1056,6 +1060,22 @@ def chat_message(request: ChatRequest, db: Session = Depends(get_db)):
             summary_payload = json.loads(last_summary_json)
         except Exception:
             summary_payload = None
+
+    meta_payload: dict[str, Any] | None = None
+    if summary_payload is not None:
+        meta_payload = {"product_summary": summary_payload}
+
+    # 5. Save Assistant Reply
+    asst_msg_id = str(uuid.uuid4())
+    asst_msg = DBChatMessage(
+        id=asst_msg_id,
+        session_id=str(session.id),
+        role="assistant",
+        content=final_reply_text,
+        meta_json=json.dumps(meta_payload) if meta_payload else None,
+    )
+    db.add(asst_msg)
+    db.commit()
 
     return ChatResponse(
         reply=final_reply_text,

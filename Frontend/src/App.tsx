@@ -25,6 +25,7 @@ interface Message {
   role: Role;
   content: string;
   created_at: string;
+  meta_json?: string | null;
   // NEW: optional insights payload from the backend
   product_summary?: ProductSummary | null;
 }
@@ -203,6 +204,13 @@ const App: React.FC = () => {
     fetchMessages(activeSessionId);
   }, [activeSessionId]);
 
+  // 3a. Refresh products when entering dashboard view
+  useEffect(() => {
+    if (currentView === "dashboard") {
+      fetchProducts();
+    }
+  }, [currentView]);
+
   // 3. Load Product Summary when Selected Product Changes
   useEffect(() => {
     if (!selectedProduct) {
@@ -341,7 +349,11 @@ const App: React.FC = () => {
       if (res.ok) {
         const data = await res.json();
         // Backend returns { id, title, messages: [...] }
-        setMessages(data.messages || []);
+        const normalized: Message[] = (data.messages || []).map((msg: Message) => ({
+          ...msg,
+          product_summary: msg.product_summary ?? null,
+        }));
+        setMessages(normalized);
       }
     } catch (err) {
       console.error("Failed to load history", err);
@@ -627,16 +639,20 @@ const App: React.FC = () => {
 
   // --- Render Helpers ---
   
-  const handleToggleSidebar = () => setIsSidebarOpen((prev) => !prev);
+  const handleToggleSidebar = () => {
+    if (currentView === "chat") {
+      setIsSidebarOpen((prev) => !prev);
+    }
+  };
 
   return (
     <div className="psc-root">
-      {isSidebarOpen && (
+      {isSidebarOpen && currentView === "chat" && (
         <div className="psc-sidebar-backdrop" onClick={handleToggleSidebar}></div>
       )}
 
-      {/* Sidebar */}
-      <aside className={`psc-sidebar ${isSidebarOpen ? "psc-sidebar--open" : ""}`}>
+      {/* Sidebar - disabled when in dashboard view */}
+      <aside className={`psc-sidebar ${isSidebarOpen ? "psc-sidebar--open" : ""}`} style={currentView === "dashboard" ? { pointerEvents: "none", opacity: 0.5 } : {}}>
         <div className="psc-sidebar-header">
           <div className="psc-logo-mark">
             <svg viewBox="0 0 40 40" xmlns="http://www.w3.org/2000/svg">
@@ -650,7 +666,7 @@ const App: React.FC = () => {
           </div>
           <span className="psc-sidebar-title">History</span>
         </div>
-        <button className="psc-new-chat-btn" onClick={createNewSession}>
+        <button className="psc-new-chat-btn" onClick={createNewSession} disabled={currentView === "dashboard"}>
           + New chat
         </button>
         <div className="psc-chat-list">
@@ -664,6 +680,7 @@ const App: React.FC = () => {
                 setActiveSessionId(sess.id);
                 setIsSidebarOpen(false);
               }}
+              disabled={currentView === "dashboard"}
             >
               <div className="psc-chat-list-title">{sess.title || "Untitled Chat"}</div>
               <div className="psc-chat-list-sub">
