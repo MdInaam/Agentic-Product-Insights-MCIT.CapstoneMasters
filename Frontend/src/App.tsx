@@ -425,6 +425,8 @@ const App: React.FC = () => {
     }
 
     const userText = input.trim();
+    console.log("[SEND] Final currentSessionId:", currentSessionId);
+    console.log("[SEND] Clearing input and setting loading flags");
     setInput("");
     setIsSending(true);
     setIsAssistantTyping(true);
@@ -438,10 +440,18 @@ const App: React.FC = () => {
       content: userText,
       created_at: new Date().toISOString(),
     };
-    setMessages((prev) => [...prev, tempUserMsg]);
-    console.log("[SEND] Added optimistic user message");
+    
+    console.log("[SEND] About to call setMessages with tempUserMsg");
+    setMessages((prev) => {
+      console.log("[SEND] setMessages callback - prev.length:", prev.length);
+      const updated = [...prev, tempUserMsg];
+      console.log("[SEND] setMessages callback - updated.length:", updated.length, "new message:", tempUserMsg.content);
+      return updated;
+    });
+    console.log("[SEND] setMessages called, next is fetch");
 
     try {
+      console.log("[SEND] Making POST to", `${API_URL}/chat/`);
       const res = await fetch(`${API_URL}/chat/`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
@@ -451,30 +461,35 @@ const App: React.FC = () => {
         }),
       });
 
-      if (!res.ok) throw new Error("Failed to send");
+      console.log("[SEND] Response status:", res.status, res.statusText);
+      if (!res.ok) {
+        const errText = await res.text();
+        console.error("[SEND] Response not ok. Text:", errText);
+        throw new Error("Failed to send");
+      }
 
       const data = await res.json(); // { reply, session_id, message_id, product_summary? }
-      console.log("[SEND] Got response, reply:", data.reply);
+      console.log("[SEND] Got response, message_id:", data.message_id, "reply:", data.reply);
 
       const assistantMsg: Message = {
         id: data.message_id,
         role: "assistant",
         content: data.reply,
         created_at: new Date().toISOString(),
-        product_summary: data.product_summary ?? null, // NEW
+        product_summary: data.product_summary ?? null,
       };
 
-      console.log("[SEND] About to add assistant message. Current messages count:", messages.length);
+      console.log("[SEND] About to call setMessages with assistantMsg");
       setMessages((prev) => {
-        console.log("[SEND] setMessages callback - prev length:", prev.length);
-        const newMsgs = [...prev, assistantMsg];
-        console.log("[SEND] setMessages callback - new length:", newMsgs.length);
-        return newMsgs;
+        console.log("[SEND] setMessages for assistant - prev.length:", prev.length);
+        const updated = [...prev, assistantMsg];
+        console.log("[SEND] setMessages for assistant - updated.length:", updated.length);
+        return updated;
       });
-      console.log("[SEND] setMessages called");
+      console.log("[SEND] setMessages called for assistant");
 
     } catch (err) {
-      console.error("Chat error", err);
+      console.error("[SEND] Error in try block:", err);
       const errorMsg: Message = {
         id: crypto.randomUUID(),
         role: "assistant",
@@ -483,6 +498,7 @@ const App: React.FC = () => {
       };
       setMessages((prev) => [...prev, errorMsg]);
     } finally {
+      console.log("[SEND] Finally block - clearing loading flags");
       setIsSending(false);
       setIsAssistantTyping(false);
     }
