@@ -197,10 +197,13 @@ const App: React.FC = () => {
 
   // 2. Load Messages when Active Session Changes
   useEffect(() => {
+    console.log("[EFFECT] activeSessionId changed:", activeSessionId);
     if (!activeSessionId) {
+      console.log("[EFFECT] No active session, clearing messages");
       setMessages([]);
       return;
     }
+    console.log("[EFFECT] Fetching messages for session:", activeSessionId);
     fetchMessages(activeSessionId);
   }, [activeSessionId]);
 
@@ -451,6 +454,7 @@ const App: React.FC = () => {
       if (!res.ok) throw new Error("Failed to send");
 
       const data = await res.json(); // { reply, session_id, message_id, product_summary? }
+      console.log("[SEND] Got response, reply:", data.reply);
 
       const assistantMsg: Message = {
         id: data.message_id,
@@ -460,41 +464,17 @@ const App: React.FC = () => {
         product_summary: data.product_summary ?? null, // NEW
       };
 
-      // Generate a contextual title based on the first user message
-      const session = sessions.find((s) => s.id === currentSessionId);
-      if (session && session.title === "New Chat") {
-        try {
-          const titleRes = await fetch(`${API_URL}/chat/generate-title`, {
-            method: "POST",
-            headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({}),
-          });
-          if (titleRes.ok) {
-            const titleData = await titleRes.json();
-            const newTitle = titleData.title || "New Chat";
-            
-            // Save the new title to the backend
-            const updateRes = await fetch(`${API_URL}/chat/sessions/${currentSessionId}/title?title=${encodeURIComponent(newTitle)}`, {
-              method: "PATCH",
-              headers: { "Content-Type": "application/json" },
-            });
-            
-            if (updateRes.ok) {
-              // Update local state with the new title
-              setSessions((prev) =>
-                prev.map((s) => (s.id === currentSessionId ? { ...s, title: newTitle } : s))
-              );
-            }
-          }
-        } catch (err) {
-          console.error("[TITLE] Failed to generate or update title", err);
-          // Silently fail - keep "New Chat" title
-        }
-      }
-
-      setMessages((prev) => [...prev, assistantMsg]);
+      console.log("[SEND] About to add assistant message. Current messages count:", messages.length);
+      setMessages((prev) => {
+        console.log("[SEND] setMessages callback - prev length:", prev.length);
+        const newMsgs = [...prev, assistantMsg];
+        console.log("[SEND] setMessages callback - new length:", newMsgs.length);
+        return newMsgs;
+      });
+      console.log("[SEND] setMessages called");
       
       // Refresh session list to update timestamps
+      console.log("[SEND] Calling fetchSessions");
       fetchSessions(); 
 
     } catch (err) {
