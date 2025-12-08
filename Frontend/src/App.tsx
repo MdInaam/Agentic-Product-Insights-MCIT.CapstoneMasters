@@ -395,110 +395,49 @@ const App: React.FC = () => {
     e.preventDefault();
     if (!input.trim() || isSending) return;
 
-    console.log("[SEND] Current activeSessionId:", activeSessionId);
-    console.log("[SEND] Current input:", input.trim());
-
-    // If no session exists, create one first
-    let currentSessionId = activeSessionId;
-    if (!currentSessionId) {
-      console.log("[SEND] No activeSessionId, creating new session...");
+    // Use activeSessionId directly - if null, create session first
+    if (!activeSessionId) {
       try {
         const res = await fetch(`${API_URL}/chat/sessions`, {
           method: "POST",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({ title: "New Chat" }),
         });
-        if (res.ok) {
-          const newSession = await res.json();
-          console.log("[SEND] New session created:", newSession.id);
-          setSessions((prev) => [newSession, ...prev]);
-          setActiveSessionId(newSession.id);
-          currentSessionId = newSession.id;
-        } else {
-          console.error("[SEND] Failed to create session, res.ok=false");
-          return;
-        }
+        const newSession = await res.json();
+        setSessions((prev) => [newSession, ...prev]);
+        setActiveSessionId(newSession.id);
+        // Exit and let user try again - now activeSessionId is set
+        return;
       } catch (err) {
-        console.error("Failed to create auto-session", err);
+        console.error("Failed to create session", err);
         return;
       }
     }
 
     const userText = input.trim();
-    console.log("[SEND] Final currentSessionId:", currentSessionId);
-    console.log("[SEND] Clearing input and setting loading flags");
     setInput("");
     setIsSending(true);
     setIsAssistantTyping(true);
 
-    console.log("[SEND] Sending message to session:", currentSessionId);
-
-    // Optimistic UI update (show user message immediately)
-    const tempUserMsg: Message = {
-      id: crypto.randomUUID(),
-      role: "user",
-      content: userText,
-      created_at: new Date().toISOString(),
-    };
-    
-    console.log("[SEND] About to call setMessages with tempUserMsg");
-    setMessages((prev) => {
-      console.log("[SEND] setMessages callback - prev.length:", prev.length);
-      const updated = [...prev, tempUserMsg];
-      console.log("[SEND] setMessages callback - updated.length:", updated.length, "new message:", tempUserMsg.content);
-      return updated;
-    });
-    console.log("[SEND] setMessages called, next is fetch");
-
     try {
-      console.log("[SEND] Making POST to", `${API_URL}/chat/`);
+      // Send to backend
       const res = await fetch(`${API_URL}/chat/`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
-          session_id: currentSessionId,
+          session_id: activeSessionId,
           message: userText,
         }),
       });
 
-      console.log("[SEND] Response status:", res.status, res.statusText);
-      if (!res.ok) {
-        const errText = await res.text();
-        console.error("[SEND] Response not ok. Text:", errText);
-        throw new Error("Failed to send");
-      }
+      if (!res.ok) throw new Error("Failed to send");
 
-      const data = await res.json(); // { reply, session_id, message_id, product_summary? }
-      console.log("[SEND] Got response, message_id:", data.message_id, "reply:", data.reply);
-
-      const assistantMsg: Message = {
-        id: data.message_id,
-        role: "assistant",
-        content: data.reply,
-        created_at: new Date().toISOString(),
-        product_summary: data.product_summary ?? null,
-      };
-
-      console.log("[SEND] About to call setMessages with assistantMsg");
-      setMessages((prev) => {
-        console.log("[SEND] setMessages for assistant - prev.length:", prev.length);
-        const updated = [...prev, assistantMsg];
-        console.log("[SEND] setMessages for assistant - updated.length:", updated.length);
-        return updated;
-      });
-      console.log("[SEND] setMessages called for assistant");
+      // Reload messages from backend to show latest state
+      await fetchMessages(activeSessionId);
 
     } catch (err) {
-      console.error("[SEND] Error in try block:", err);
-      const errorMsg: Message = {
-        id: crypto.randomUUID(),
-        role: "assistant",
-        content: "Error: Could not connect to the backend.",
-        created_at: new Date().toISOString(),
-      };
-      setMessages((prev) => [...prev, errorMsg]);
+      console.error("Chat error", err);
     } finally {
-      console.log("[SEND] Finally block - clearing loading flags");
       setIsSending(false);
       setIsAssistantTyping(false);
     }
