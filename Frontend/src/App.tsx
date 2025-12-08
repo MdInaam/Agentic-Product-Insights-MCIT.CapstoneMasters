@@ -343,17 +343,23 @@ const App: React.FC = () => {
   };
 
   const fetchMessages = async (sessionId: string) => {
+    console.log(`[FETCH] Loading messages for session: ${sessionId}`);
     setIsLoadingHistory(true);
     try {
       const res = await fetch(`${API_URL}/chat/sessions/${sessionId}`);
       if (res.ok) {
         const data = await res.json();
+        console.log(`[FETCH] Received data:`, data);
         // Backend returns { id, title, messages: [...] }
         const normalized: Message[] = (data.messages || []).map((msg: Message) => ({
           ...msg,
           product_summary: msg.product_summary ?? null,
         }));
+        console.log(`[FETCH] Normalized ${normalized.length} messages`);
         setMessages(normalized);
+        console.log(`[FETCH] State updated with messages`);
+      } else {
+        console.error(`[FETCH] Response not ok: ${res.status}`);
       }
     } catch (err) {
       console.error("Failed to load history", err);
