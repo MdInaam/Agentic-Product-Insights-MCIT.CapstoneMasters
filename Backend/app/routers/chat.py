@@ -909,7 +909,7 @@ def chat_message(request: ChatRequest, db: Session = Depends(get_db)):
         
         # A. Generate LLM Response
         print(f"   [Turn {turn+1}] Thinking...")
-        response_text = generate_chat_completion(current_context, max_tokens=1024, temperature=0.1)
+        response_text = generate_chat_completion(current_context, max_tokens=1024, temperature=0.6)
         
         # B. Check for Tool Call (and clean up mixed-mode responses)
         cleaned_response = response_text.strip()

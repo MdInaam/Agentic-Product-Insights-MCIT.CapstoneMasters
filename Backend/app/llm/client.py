@@ -67,7 +67,7 @@ def get_llama() -> Llama:
         _llama_instance = Llama(
             model_path=str(model_path),
             n_ctx=4096,    # context window
-            n_threads=6,   # tune for your CPU
+            n_threads=16,  # use more threads on 20-vCPU VM for better performance
             n_gpu_layers=0,  # CPU only - no GPU
             verbose=False,
         )
@@ -120,6 +120,9 @@ def generate_chat_completion(
         messages=messages,
         max_tokens=max_tokens,
         temperature=temperature,
+        top_p=0.9,  # nucleus sampling for diversity
+        top_k=50,   # limit to top 50 tokens
+        repeat_penalty=1.1,  # penalize repetition
         stream=False,
     )
 
