@@ -19,7 +19,7 @@ services:
       - db
     environment:
       DATABASE_URL: ${DATABASE_URL}
-      MODEL_PATH: ${MODEL_PATH:-/app/models/LLM/Qwen2.5-3B-Instruct-Q5_K_M.gguf}
+      MODEL_PATH: ${MODEL_PATH:-/app/models/LLM/Qwen2.5-0.5B-Instruct-Q5_K_M.gguf}
     volumes:
       - ./Backend/app/models:/app/models
     ports:

@@ -28,11 +28,11 @@ _llama_lock = threading.Lock()
 
 def get_llama() -> Llama:
     """
-    Lazy-load the Qwen 3B model once and reuse it.
+    Lazy-load the Qwen 0.5B model once and reuse it.
     Model path can be specified via:
     1. MODEL_PATH environment variable
-    2. Default location in development: Backend/app/models/LLM/Qwen2.5-3B-Instruct-Q5_K_M.gguf
-    3. Default location in Docker: /app/models/LLM/Qwen2.5-3B-Instruct-Q5_K_M.gguf
+    2. Default location in development: Backend/app/models/LLM/Qwen2.5-0.5B-Instruct-Q5_K_M.gguf
+    3. Default location in Docker: /app/models/LLM/Qwen2.5-0.5B-Instruct-Q5_K_M.gguf
     """
     global _llama_instance
     if _llama_instance is not None:
@@ -49,14 +49,14 @@ def get_llama() -> Llama:
             model_path = Path(model_path_env)
         else:
             # Fallback: Try standard Docker path first
-            docker_path = Path("/app/models/LLM/Qwen2.5-3B-Instruct-Q5_K_M.gguf")
+            docker_path = Path("/app/models/LLM/Qwen2.5-0.5B-Instruct-Q5_K_M.gguf")
             if docker_path.exists():
                 model_path = docker_path
             else:
                 # Fallback: Try local development path
                 # Backend/app/llm/client.py -> go up 1 level to Backend/app
                 base_dir = Path(__file__).resolve().parent.parent
-                model_path = base_dir / "models" / "LLM" / "Qwen2.5-3B-Instruct-Q5_K_M.gguf"
+                model_path = base_dir / "models" / "LLM" / "Qwen2.5-0.5B-Instruct-Q5_K_M.gguf"
 
         if not model_path.exists():
             raise FileNotFoundError(
