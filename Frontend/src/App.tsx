@@ -472,10 +472,6 @@ const App: React.FC = () => {
         return newMsgs;
       });
       console.log("[SEND] setMessages called");
-      
-      // Refresh session list to update timestamps
-      console.log("[SEND] Calling fetchSessions");
-      fetchSessions(); 
 
     } catch (err) {
       console.error("Chat error", err);
@@ -490,9 +486,7 @@ const App: React.FC = () => {
       setIsSending(false);
       setIsAssistantTyping(false);
     }
-  };
-
-  const handleStartScrape = async (e: React.FormEvent) => {
+  };  const handleStartScrape = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!selectedProduct) return;
     const monthNumber = Number(scrapeMonth);
