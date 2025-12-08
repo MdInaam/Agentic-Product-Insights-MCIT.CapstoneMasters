@@ -386,9 +386,13 @@ const App: React.FC = () => {
     e.preventDefault();
     if (!input.trim() || isSending) return;
 
+    console.log("[SEND] Current activeSessionId:", activeSessionId);
+    console.log("[SEND] Current input:", input.trim());
+
     // If no session exists, create one first
     let currentSessionId = activeSessionId;
     if (!currentSessionId) {
+      console.log("[SEND] No activeSessionId, creating new session...");
       try {
         const res = await fetch(`${API_URL}/chat/sessions`, {
           method: "POST",
@@ -397,10 +401,12 @@ const App: React.FC = () => {
         });
         if (res.ok) {
           const newSession = await res.json();
+          console.log("[SEND] New session created:", newSession.id);
           setSessions((prev) => [newSession, ...prev]);
           setActiveSessionId(newSession.id);
           currentSessionId = newSession.id;
         } else {
+          console.error("[SEND] Failed to create session, res.ok=false");
           return;
         }
       } catch (err) {
@@ -414,6 +420,8 @@ const App: React.FC = () => {
     setIsSending(true);
     setIsAssistantTyping(true);
 
+    console.log("[SEND] Sending message to session:", currentSessionId);
+
     // Optimistic UI update (show user message immediately)
     const tempUserMsg: Message = {
       id: crypto.randomUUID(),
@@ -422,6 +430,7 @@ const App: React.FC = () => {
       created_at: new Date().toISOString(),
     };
     setMessages((prev) => [...prev, tempUserMsg]);
+    console.log("[SEND] Added optimistic user message");
 
     try {
       const res = await fetch(`${API_URL}/chat/`, {
