@@ -1,0 +1,30 @@
+# ===========================
+#  Frontend Dockerfile (React/Vite)
+# ===========================
+
+# ---- Build stage ----
+FROM node:20 AS build
+
+WORKDIR /app
+
+# Copy package files and install deps
+COPY package*.json ./
+RUN npm install
+
+# Copy the rest of the frontend code
+COPY . .
+
+# Build the production bundle
+RUN npm run build
+
+# ---- Run stage (Nginx) ----
+FROM nginx:stable
+
+# Copy built files from the build stage
+COPY --from=build /app/dist /usr/share/nginx/html
+
+# Expose HTTP port
+EXPOSE 80
+
+# Start Nginx
+CMD ["nginx", "-g", "daemon off;"]

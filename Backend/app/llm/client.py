@@ -1,6 +1,7 @@
 # pyright: reportArgumentType=false
 from __future__ import annotations
 import json
+import os
 import re
 import threading
 from pathlib import Path
@@ -27,7 +28,11 @@ _llama_lock = threading.Lock()
 
 def get_llama() -> Llama:
     """
-    Lazy-load the Qwen3 4B model once and reuse it.
+    Lazy-load the Qwen 3B model once and reuse it.
+    Model path can be specified via:
+    1. MODEL_PATH environment variable
+    2. Default location in development: Backend/app/models/LLM/Qwen2.5-3B-Instruct-Q5_K_M.gguf
+    3. Default location in Docker: /app/models/LLM/Qwen2.5-3B-Instruct-Q5_K_M.gguf
     """
     global _llama_instance
     if _llama_instance is not None:
@@ -37,18 +42,33 @@ def get_llama() -> Llama:
         if _llama_instance is not None:
             return _llama_instance
 
-        # Backend/app/llm/client.py -> go up 1 level to Backend/app, then to models/LLM
-        base_dir = Path(__file__).resolve().parent.parent
-        model_path = base_dir / "models" / "LLM" / "Qwen2.5-7B-Instruct-Q6_K_L.gguf"
+        # Try to get model path from environment variable first
+        model_path_env = os.getenv("MODEL_PATH")
+        
+        if model_path_env:
+            model_path = Path(model_path_env)
+        else:
+            # Fallback: Try standard Docker path first
+            docker_path = Path("/app/models/LLM/Qwen2.5-3B-Instruct-Q5_K_M.gguf")
+            if docker_path.exists():
+                model_path = docker_path
+            else:
+                # Fallback: Try local development path
+                # Backend/app/llm/client.py -> go up 1 level to Backend/app
+                base_dir = Path(__file__).resolve().parent.parent
+                model_path = base_dir / "models" / "LLM" / "Qwen2.5-3B-Instruct-Q5_K_M.gguf"
 
         if not model_path.exists():
-            raise FileNotFoundError(f"LLM model not found at {model_path}")
+            raise FileNotFoundError(
+                f"LLM model not found at {model_path}\n"
+                f"Please set MODEL_PATH environment variable or ensure the model exists at: {model_path}"
+            )
 
         _llama_instance = Llama(
             model_path=str(model_path),
             n_ctx=4096,    # context window
             n_threads=6,   # tune for your CPU
-            n_gpu_layers=0,  # CPU only for now
+            n_gpu_layers=0,  # CPU only - no GPU
             verbose=False,
         )
         return _llama_instance

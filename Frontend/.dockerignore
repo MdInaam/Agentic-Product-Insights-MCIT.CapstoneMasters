@@ -1,0 +1,79 @@
+# Python Virtual Environments (CRITICAL)
+.venv/
+venv/
+env/
+ENV/
+Backend/.venv/
+Backend/venv/
+
+# Large AI Models (CRITICAL)
+*.gguf
+*.bin
+*.ggml
+Backend/app/models/LLM/
+Backend/app/models/llm/
+
+# Database Files
+*.db
+*.sqlite
+*.sqlite3
+Backend/test.db
+
+# Python Cache & Compiled Files
+__pycache__/
+*.py[cod]
+*$py.class
+*.so
+.Python
+*.egg-info/
+dist/
+build/
+
+# Node/Frontend Dependencies & Build Output
+node_modules/
+Frontend/node_modules/
+Frontend/dist/
+Frontend/build/
+Frontend/.vite/
+Frontend/.output/
+
+# Environment Variables (Security - NEVER commit!)
+.env
+.env.local
+.env.*.local
+Backend/.env
+Frontend/.env
+
+# IDE & Editor Files
+.vscode/
+.idea/
+*.swp
+*.swo
+*~
+.DS_Store
+Thumbs.db
+
+# OS-specific
+.DS_Store
+.AppleDouble
+.LSOverride
+thumbs.db
+
+# Temporary Files
+*.tmp
+*.temp
+*.log
+
+# Document Files (Word, Excel, etc.)
+*.docx
+*.xlsx
+*.pptx
+*.doc
+*.xls
+*.ppt
+
+# Optional npm cache directory
+.npm
+
+# Optional eslint cache
+.eslintcache

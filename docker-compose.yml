@@ -1,0 +1,43 @@
+services:
+  db:
+    image: postgres:16
+    container_name: capstone_postgres
+    restart: always
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
+      POSTGRES_DB: ${POSTGRES_DB}
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    ports:
+      - "5432:5432"
+
+  backend:
+    build: ./Backend
+    container_name: capstone_backend
+    depends_on:
+      - db
+    environment:
+      DATABASE_URL: ${DATABASE_URL}
+      MODEL_PATH: ${MODEL_PATH:-/app/models/LLM/Qwen2.5-3B-Instruct-Q5_K_M.gguf}
+    volumes:
+      - ./Backend/app/models:/app/models
+    ports:
+      - "8000:8000"
+    command: >
+      uvicorn app.main:app --host 0.0.0.0 --port 8000
+
+  frontend:
+    build:
+      context: ./Frontend
+      dockerfile: DockerFile
+    container_name: capstone_frontend
+    depends_on:
+      - backend
+    environment:
+      VITE_API_BASE_URL: ${VITE_API_BASE_URL}
+    ports:
+      - "3000:80"
+
+volumes:
+  pgdata:

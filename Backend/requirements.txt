@@ -12,7 +12,7 @@ h11==0.16.0
 httptools==0.7.1
 idna==3.11
 Jinja2==3.1.6
-llama_cpp_python==0.3.16
+llama-cpp-python==0.3.16
 MarkupSafe==3.0.3
 numpy==2.3.5
 psycopg2-binary==2.9.11
