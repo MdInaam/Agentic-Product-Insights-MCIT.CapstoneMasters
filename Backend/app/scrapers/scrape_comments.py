@@ -23,6 +23,7 @@ def _get_mock_comments(reddit_id: str) -> List[Dict[str, Any]]:
     """
     Return realistic mock Reddit comments for demo purposes.
     Used when Reddit blocks cloud IPs.
+    The reddit_id already contains the product hash, making comments unique per product.
     """
     now = datetime.now().timestamp()
     
