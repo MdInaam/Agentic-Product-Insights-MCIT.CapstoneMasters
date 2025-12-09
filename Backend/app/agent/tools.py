@@ -258,7 +258,9 @@ def trigger_scrape(
         ).order_by(ScrapeSession.started_at.desc()).first()
 
         if last_session is not None and last_session.started_at is not None:  # type: ignore
-            if (now - last_session.started_at).total_seconds() < 86400:
+            # Allow re-scrape if the last session found 0 posts (might have been a bug/fix)
+            last_had_posts = (last_session.total_posts_filtered or 0) > 0
+            if (now - last_session.started_at).total_seconds() < 86400 and last_had_posts:
                 return json.dumps(
                     {
                         "status": "skipped",
