@@ -1,0 +1,74 @@
+# Prometheus Configuration for Capstone Project
+# Updated: December 2025
+# This config monitors all 4 VMs in the infrastructure
+
+global:
+  scrape_interval: 15s
+  evaluation_interval: 15s
+
+alerting:
+  alertmanagers:
+    - static_configs:
+        - targets: []
+
+rule_files: []
+
+scrape_configs:
+  # Prometheus self-monitoring
+  - job_name: 'prometheus'
+    static_configs:
+      - targets: ['localhost:9090']
+        labels:
+          vm: 'monitoring-vm'
+          role: 'monitoring'
+
+  # Monitoring VM - Node Exporter (local)
+  - job_name: 'monitoring-vm'
+    static_configs:
+      - targets: ['localhost:9100']
+        labels:
+          vm: 'monitoring-vm'
+          role: 'monitoring'
+          subnet: 'ad-subnet'
+          ip: '10.0.1.6'
+
+  # Linux App VM - Node Exporter (FIXED: using private IP)
+  - job_name: 'linux-app-vm'
+    static_configs:
+      - targets: ['10.0.0.4:9100']
+        labels:
+          vm: 'linux-app-vm'
+          role: 'application'
+          subnet: 'default'
+          ip: '10.0.0.4'
+
+  # Capstone Backend - Custom metrics endpoint
+  - job_name: 'capstone-backend'
+    metrics_path: '/metrics'  # Changed from /health to /metrics
+    static_configs:
+      - targets: ['10.0.0.4:8000']
+        labels:
+          vm: 'linux-app-vm'
+          service: 'fastapi'
+
+  # Windows AD Server - Windows Exporter
+  # Note: Requires windows_exporter installed on win-ad-server
+  - job_name: 'win-ad-server'
+    static_configs:
+      - targets: ['10.0.1.4:9182']
+        labels:
+          vm: 'win-ad-server'
+          role: 'active-directory'
+          subnet: 'ad-subnet'
+          ip: '10.0.1.4'
+
+  # Windows Jumpbox - Windows Exporter  
+  # Note: Requires windows_exporter installed on jumpbox
+  - job_name: 'win-jumpbox'
+    static_configs:
+      - targets: ['10.0.1.5:9182']
+        labels:
+          vm: 'jumpbox-win11'
+          role: 'jumpbox'
+          subnet: 'ad-subnet'
+          ip: '10.0.1.5'
