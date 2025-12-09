@@ -214,6 +214,11 @@ const App: React.FC = () => {
   const [isLoadingTables, setIsLoadingTables] = useState(false);
   const [isExecutingQuery, setIsExecutingQuery] = useState(false);
   const [sqlError, setSqlError] = useState<string | null>(null);
+  
+  // Natural Language to SQL State
+  const [nlQuestion, setNlQuestion] = useState<string>("");
+  const [isGeneratingSql, setIsGeneratingSql] = useState(false);
+  const [generatedSqlError, setGeneratedSqlError] = useState<string | null>(null);
 
   // 1. Load Session List on Mount
   useEffect(() => {
@@ -447,6 +452,32 @@ const App: React.FC = () => {
       setSqlError("Failed to execute query");
     } finally {
       setIsExecutingQuery(false);
+    }
+  };
+
+  const generateSqlFromQuestion = async () => {
+    if (!nlQuestion.trim()) return;
+    setIsGeneratingSql(true);
+    setGeneratedSqlError(null);
+    try {
+      const res = await fetch(`${API_URL}/sql/nl-to-sql`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ question: nlQuestion }),
+      });
+      const data = await res.json();
+      if (data.error) {
+        setGeneratedSqlError(data.error);
+      } else if (data.generated_sql) {
+        // Put the generated SQL in the query editor
+        setSqlQuery(data.generated_sql);
+        setGeneratedSqlError(null);
+      }
+    } catch (err) {
+      console.error("Failed to generate SQL", err);
+      setGeneratedSqlError("Failed to generate SQL query");
+    } finally {
+      setIsGeneratingSql(false);
     }
   };
 
@@ -1116,6 +1147,55 @@ const App: React.FC = () => {
                         ))}
                       </div>
                     )}
+                  </div>
+
+                  {/* AI SQL Assistant Section */}
+                  <div className="psc-sql-section psc-sql-ai-section">
+                    <h3>🤖 AI SQL Assistant</h3>
+                    <p className="psc-sql-ai-subtitle">Ask questions in plain English and get SQL queries</p>
+                    <div className="psc-sql-ai-input-row">
+                      <input
+                        type="text"
+                        className="psc-sql-ai-input"
+                        placeholder="e.g., Show me all negative comments about iPhone 15"
+                        value={nlQuestion}
+                        onChange={(e) => setNlQuestion(e.target.value)}
+                        onKeyDown={(e) => {
+                          if (e.key === "Enter" && !isGeneratingSql && nlQuestion.trim()) {
+                            generateSqlFromQuestion();
+                          }
+                        }}
+                      />
+                      <button
+                        className="psc-sql-ai-btn"
+                        onClick={generateSqlFromQuestion}
+                        disabled={isGeneratingSql || !nlQuestion.trim()}
+                      >
+                        {isGeneratingSql ? (
+                          <><span className="psc-spinner"></span> Generating...</>
+                        ) : (
+                          <>✨ Generate SQL</>
+                        )}
+                      </button>
+                    </div>
+                    {generatedSqlError && (
+                      <div className="psc-sql-error">
+                        <span className="psc-sql-error-icon">⚠️</span>
+                        {generatedSqlError}
+                      </div>
+                    )}
+                    <div className="psc-sql-ai-examples">
+                      <span className="psc-sql-ai-examples-label">Try:</span>
+                      <button onClick={() => setNlQuestion("How many comments are positive vs negative?")}>
+                        Sentiment breakdown
+                      </button>
+                      <button onClick={() => setNlQuestion("Show me the most upvoted posts")}>
+                        Top posts
+                      </button>
+                      <button onClick={() => setNlQuestion("Which products have the most comments?")}>
+                        Product activity
+                      </button>
+                    </div>
                   </div>
 
                   {/* Custom Query Section */}

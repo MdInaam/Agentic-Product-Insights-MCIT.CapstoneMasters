@@ -2206,6 +2206,104 @@ body {
   text-align: center;
 }
 
+/* AI SQL Assistant */
+.psc-sql-ai-section {
+  background: linear-gradient(135deg, #1a1025, #0f1419);
+  border: 1px solid rgba(168, 85, 247, 0.2);
+}
+
+.psc-sql-ai-subtitle {
+  color: var(--psc-text-muted);
+  font-size: 13px;
+  margin: -8px 0 16px 0;
+}
+
+.psc-sql-ai-input-row {
+  display: flex;
+  gap: 12px;
+  margin-bottom: 12px;
+}
+
+.psc-sql-ai-input {
+  flex: 1;
+  background: rgba(0, 0, 0, 0.4);
+  border: 1px solid rgba(168, 85, 247, 0.3);
+  border-radius: 12px;
+  padding: 14px 18px;
+  color: var(--psc-text);
+  font-size: 14px;
+  transition: all 0.2s ease;
+}
+
+.psc-sql-ai-input:focus {
+  outline: none;
+  border-color: rgba(168, 85, 247, 0.6);
+  box-shadow: 0 0 0 3px rgba(168, 85, 247, 0.15);
+}
+
+.psc-sql-ai-input::placeholder {
+  color: var(--psc-text-muted);
+  opacity: 0.7;
+}
+
+.psc-sql-ai-btn {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  background: linear-gradient(135deg, #a855f7, #7c3aed);
+  border: none;
+  border-radius: 12px;
+  padding: 14px 24px;
+  color: #fff;
+  font-size: 14px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: all 0.2s ease;
+  white-space: nowrap;
+}
+
+.psc-sql-ai-btn:hover:not(:disabled) {
+  background: linear-gradient(135deg, #9333ea, #6d28d9);
+  transform: translateY(-1px);
+  box-shadow: 0 8px 20px rgba(168, 85, 247, 0.3);
+}
+
+.psc-sql-ai-btn:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+
+.psc-sql-ai-examples {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+  margin-top: 8px;
+}
+
+.psc-sql-ai-examples-label {
+  color: var(--psc-text-muted);
+  font-size: 12px;
+  font-weight: 500;
+}
+
+.psc-sql-ai-examples button {
+  background: rgba(168, 85, 247, 0.1);
+  border: 1px solid rgba(168, 85, 247, 0.25);
+  border-radius: 20px;
+  padding: 6px 14px;
+  color: #c084fc;
+  font-size: 12px;
+  cursor: pointer;
+  transition: all 0.2s ease;
+}
+
+.psc-sql-ai-examples button:hover {
+  background: rgba(168, 85, 247, 0.2);
+  border-color: rgba(168, 85, 247, 0.4);
+  color: #e9d5ff;
+}
+
 @media (max-width: 768px) {
   .psc-dashboard-tabs {
     flex-wrap: wrap;
@@ -2226,6 +2324,15 @@ body {
   }
   
   .psc-sql-run-btn {
+    width: 100%;
+    justify-content: center;
+  }
+  
+  .psc-sql-ai-input-row {
+    flex-direction: column;
+  }
+  
+  .psc-sql-ai-btn {
     width: 100%;
     justify-content: center;
   }
