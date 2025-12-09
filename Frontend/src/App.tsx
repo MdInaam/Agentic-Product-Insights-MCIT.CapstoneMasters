@@ -19,6 +19,21 @@ import {
 type Role = "user" | "assistant";
 type ViewMode = "dashboard" | "chat";
 type ProductTab = "overview" | "progress";
+type DashboardTab = "products" | "sql-viewer";
+
+// SQL Viewer Types
+interface TableInfo {
+  name: string;
+  rowCount: number;
+  columns: string[];
+}
+
+interface SqlQueryResult {
+  columns: string[];
+  rows: Record<string, unknown>[];
+  rowCount: number;
+  executionTime: number;
+}
 
 interface Message {
   id: string;
@@ -188,6 +203,17 @@ const App: React.FC = () => {
   const [scrapeYear, setScrapeYear] = useState<string>("");
   const [isStartingScrape, setIsStartingScrape] = useState(false);
   const [isRunningBatch, setIsRunningBatch] = useState(false);
+  
+  // SQL Viewer State
+  const [dashboardTab, setDashboardTab] = useState<DashboardTab>("products");
+  const [tables, setTables] = useState<TableInfo[]>([]);
+  const [selectedTable, setSelectedTable] = useState<string | null>(null);
+  const [tableData, setTableData] = useState<SqlQueryResult | null>(null);
+  const [sqlQuery, setSqlQuery] = useState<string>("");
+  const [queryResult, setQueryResult] = useState<SqlQueryResult | null>(null);
+  const [isLoadingTables, setIsLoadingTables] = useState(false);
+  const [isExecutingQuery, setIsExecutingQuery] = useState(false);
+  const [sqlError, setSqlError] = useState<string | null>(null);
 
   // 1. Load Session List on Mount
   useEffect(() => {
@@ -265,6 +291,13 @@ const App: React.FC = () => {
     setProductTab("overview");
   }, [selectedProduct]);
 
+  // Load tables when SQL viewer tab is selected
+  useEffect(() => {
+    if (dashboardTab === "sql-viewer" && tables.length === 0) {
+      fetchTables();
+    }
+  }, [dashboardTab]);
+
   // --- API Functions ---
 
   const fetchProducts = async () => {
@@ -329,6 +362,91 @@ const App: React.FC = () => {
       setProgressError("Failed to load analysis progress");
     } finally {
       setIsLoadingProgress(false);
+    }
+  };
+
+  // --- SQL Viewer Functions ---
+  const fetchTables = async () => {
+    setIsLoadingTables(true);
+    setSqlError(null);
+    try {
+      const res = await fetch(`${API_URL}/sql/tables`);
+      if (res.ok) {
+        const data = await res.json();
+        setTables(data);
+      } else {
+        setSqlError("Failed to load tables");
+      }
+    } catch (err) {
+      console.error("Failed to fetch tables", err);
+      setSqlError("Failed to load table information");
+    } finally {
+      setIsLoadingTables(false);
+    }
+  };
+
+  const fetchTableData = async (tableName: string) => {
+    setIsExecutingQuery(true);
+    setSqlError(null);
+    const startTime = Date.now();
+    try {
+      const res = await fetch(`${API_URL}/sql/query`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ query: `SELECT * FROM ${tableName} ORDER BY id DESC LIMIT 100` }),
+      });
+      const data = await res.json();
+      if (data.error) {
+        setSqlError(data.error);
+        setTableData(null);
+      } else {
+        const rows = data.data || data;
+        const columns = data.columns || (rows.length > 0 ? Object.keys(rows[0]) : []);
+        setTableData({
+          columns,
+          rows,
+          rowCount: rows.length,
+          executionTime: Date.now() - startTime,
+        });
+      }
+    } catch (err) {
+      console.error("Failed to fetch table data", err);
+      setSqlError("Failed to execute query");
+    } finally {
+      setIsExecutingQuery(false);
+    }
+  };
+
+  const executeCustomQuery = async () => {
+    if (!sqlQuery.trim()) return;
+    setIsExecutingQuery(true);
+    setSqlError(null);
+    const startTime = Date.now();
+    try {
+      const res = await fetch(`${API_URL}/sql/query`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ query: sqlQuery }),
+      });
+      const data = await res.json();
+      if (data.error) {
+        setSqlError(data.error);
+        setQueryResult(null);
+      } else {
+        const rows = data.data || data;
+        const columns = data.columns || (rows.length > 0 ? Object.keys(rows[0]) : []);
+        setQueryResult({
+          columns,
+          rows,
+          rowCount: rows.length,
+          executionTime: Date.now() - startTime,
+        });
+      }
+    } catch (err) {
+      console.error("Failed to execute query", err);
+      setSqlError("Failed to execute query");
+    } finally {
+      setIsExecutingQuery(false);
     }
   };
 
@@ -931,7 +1049,154 @@ const App: React.FC = () => {
           // Dashboard panel
           <main className="psc-main">
             <div className="psc-dashboard-container">
-              {!selectedProduct ? (
+              {/* Dashboard Level Tabs */}
+              <div className="psc-dashboard-tabs">
+                <button
+                  className={`psc-dashboard-tab ${dashboardTab === "products" ? "psc-dashboard-tab--active" : ""}`}
+                  onClick={() => { setDashboardTab("products"); setSelectedProduct(null); }}
+                >
+                  <span className="psc-dashboard-tab-icon">📊</span>
+                  Products
+                </button>
+                <button
+                  className={`psc-dashboard-tab ${dashboardTab === "sql-viewer" ? "psc-dashboard-tab--active" : ""}`}
+                  onClick={() => { setDashboardTab("sql-viewer"); setSelectedProduct(null); }}
+                >
+                  <span className="psc-dashboard-tab-icon">🗃️</span>
+                  SQL Viewer
+                </button>
+              </div>
+
+              {dashboardTab === "sql-viewer" ? (
+                /* SQL Viewer Panel */
+                <div className="psc-sql-viewer">
+                  <div className="psc-sql-header">
+                    <h2>Database Explorer</h2>
+                    <p className="psc-sql-subtitle">Browse tables and run read-only queries</p>
+                  </div>
+
+                  {/* Table Cards Grid */}
+                  <div className="psc-sql-section">
+                    <h3>📁 Tables</h3>
+                    {isLoadingTables ? (
+                      <div className="psc-sql-loading">
+                        <span className="psc-spinner"></span>
+                        Loading tables...
+                      </div>
+                    ) : (
+                      <div className="psc-table-cards-grid">
+                        {tables.map((table) => (
+                          <button
+                            key={table.name}
+                            className={`psc-table-card ${selectedTable === table.name ? "psc-table-card--active" : ""}`}
+                            onClick={() => {
+                              setSelectedTable(table.name);
+                              fetchTableData(table.name);
+                              setSqlQuery(`SELECT * FROM ${table.name} LIMIT 100`);
+                            }}
+                          >
+                            <div className="psc-table-card-icon">
+                              {table.name === "products" ? "📦" :
+                               table.name === "posts" ? "📝" :
+                               table.name === "comments" ? "💬" :
+                               table.name === "comment_analyses" ? "🧠" :
+                               table.name === "scrape_sessions" ? "🔄" :
+                               table.name === "chat_sessions" ? "💭" :
+                               table.name === "chat_messages" ? "✉️" : "📋"}
+                            </div>
+                            <div className="psc-table-card-content">
+                              <div className="psc-table-card-name">{table.name}</div>
+                              <div className="psc-table-card-meta">
+                                <span className="psc-table-card-rows">{table.rowCount.toLocaleString()} rows</span>
+                                <span className="psc-table-card-cols">{table.columns.length} columns</span>
+                              </div>
+                            </div>
+                            <div className="psc-table-card-arrow">→</div>
+                          </button>
+                        ))}
+                      </div>
+                    )}
+                  </div>
+
+                  {/* Custom Query Section */}
+                  <div className="psc-sql-section psc-sql-query-section">
+                    <h3>⚡ Custom Query</h3>
+                    <div className="psc-sql-editor">
+                      <textarea
+                        className="psc-sql-input"
+                        placeholder="SELECT * FROM products LIMIT 10"
+                        value={sqlQuery}
+                        onChange={(e) => setSqlQuery(e.target.value)}
+                        rows={3}
+                      />
+                      <button
+                        className="psc-sql-run-btn"
+                        onClick={executeCustomQuery}
+                        disabled={isExecutingQuery || !sqlQuery.trim()}
+                      >
+                        {isExecutingQuery ? (
+                          <><span className="psc-spinner"></span> Running...</>
+                        ) : (
+                          <>▶ Run Query</>
+                        )}
+                      </button>
+                    </div>
+                    {sqlError && (
+                      <div className="psc-sql-error">
+                        <span className="psc-sql-error-icon">⚠️</span>
+                        {sqlError}
+                      </div>
+                    )}
+                  </div>
+
+                  {/* Results Table */}
+                  {(tableData || queryResult) && (
+                    <div className="psc-sql-section psc-sql-results">
+                      <div className="psc-sql-results-header">
+                        <h3>📋 Results</h3>
+                        <div className="psc-sql-results-meta">
+                          <span className="psc-sql-results-count">
+                            {(queryResult || tableData)?.rowCount} rows
+                          </span>
+                          <span className="psc-sql-results-time">
+                            {(queryResult || tableData)?.executionTime}ms
+                          </span>
+                        </div>
+                      </div>
+                      <div className="psc-sql-table-wrapper">
+                        <table className="psc-sql-table">
+                          <thead>
+                            <tr>
+                              {(queryResult || tableData)?.columns.map((col) => (
+                                <th key={col}>{col}</th>
+                              ))}
+                            </tr>
+                          </thead>
+                          <tbody>
+                            {(queryResult || tableData)?.rows.slice(0, 50).map((row, idx) => (
+                              <tr key={idx}>
+                                {(queryResult || tableData)?.columns.map((col) => (
+                                  <td key={col}>
+                                    {typeof row[col] === "object" 
+                                      ? JSON.stringify(row[col]).substring(0, 100) 
+                                      : String(row[col] ?? "").substring(0, 100)}
+                                    {String(row[col] ?? "").length > 100 && "..."}
+                                  </td>
+                                ))}
+                              </tr>
+                            ))}
+                          </tbody>
+                        </table>
+                      </div>
+                      {((queryResult || tableData)?.rowCount ?? 0) > 50 && (
+                        <div className="psc-sql-truncated">
+                          Showing 50 of {(queryResult || tableData)?.rowCount} rows
+                        </div>
+                      )}
+                    </div>
+                  )}
+                </div>
+              ) : !selectedProduct ? (
                 <>
                   {/* Top: Textual Insights */}
                   <div className="psc-dashboard-section psc-dashboard-insights">

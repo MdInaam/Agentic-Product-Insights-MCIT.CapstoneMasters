@@ -5,6 +5,7 @@ from .db import Base, engine
 from app.routers import analysis  # NEW
 from .routers import analysis_progress
 from .routers import chat
+from .routers import sql  # SQL Viewer
 
 # Create tables
 Base.metadata.create_all(bind=engine)
@@ -38,6 +39,7 @@ app.include_router(scrape.router)
 app.include_router(analysis.router)
 app.include_router(analysis_progress.router)
 app.include_router(chat.router)
+app.include_router(sql.router)  # SQL Viewer
 
 @app.get("/health")
 def health_check():

@@ -1847,3 +1847,386 @@ body {
   color: var(--psc-text-muted);
   margin-bottom: 6px;
 }
+
+/* ========================================
+   SQL VIEWER
+   ======================================== */
+
+/* Dashboard Level Tabs */
+.psc-dashboard-tabs {
+  display: flex;
+  gap: 12px;
+  margin-bottom: 24px;
+  padding-bottom: 16px;
+  border-bottom: 1px solid rgba(148, 137, 121, 0.2);
+}
+
+.psc-dashboard-tab {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  background: transparent;
+  border: 1px solid rgba(148, 137, 121, 0.25);
+  color: var(--psc-text-muted);
+  font-size: 14px;
+  font-weight: 500;
+  padding: 10px 20px;
+  border-radius: 12px;
+  cursor: pointer;
+  transition: all 0.2s ease;
+}
+
+.psc-dashboard-tab:hover {
+  background: rgba(223, 208, 184, 0.08);
+  border-color: rgba(223, 208, 184, 0.35);
+  color: var(--psc-text);
+}
+
+.psc-dashboard-tab--active {
+  background: rgba(223, 208, 184, 0.15);
+  border-color: rgba(223, 208, 184, 0.45);
+  color: var(--psc-text);
+  box-shadow: 0 4px 12px rgba(0, 0, 0, 0.2);
+}
+
+.psc-dashboard-tab-icon {
+  font-size: 16px;
+}
+
+/* SQL Viewer Container */
+.psc-sql-viewer {
+  display: flex;
+  flex-direction: column;
+  gap: 24px;
+}
+
+.psc-sql-header {
+  margin-bottom: 8px;
+}
+
+.psc-sql-header h2 {
+  margin: 0 0 4px 0;
+  font-size: 24px;
+  font-weight: 600;
+  letter-spacing: -0.02em;
+}
+
+.psc-sql-subtitle {
+  margin: 0;
+  color: var(--psc-text-muted);
+  font-size: 14px;
+}
+
+.psc-sql-section {
+  background: #0a0d14;
+  border: 1px solid rgba(223, 208, 184, 0.12);
+  border-radius: 20px;
+  padding: 20px 24px;
+}
+
+.psc-sql-section h3 {
+  margin: 0 0 16px 0;
+  font-size: 15px;
+  font-weight: 600;
+  letter-spacing: 0.3px;
+}
+
+.psc-sql-loading {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  color: var(--psc-text-muted);
+  font-size: 14px;
+  padding: 20px 0;
+}
+
+/* Table Cards Grid */
+.psc-table-cards-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(280px, 1fr));
+  gap: 14px;
+}
+
+.psc-table-card {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  background: linear-gradient(135deg, rgba(57, 62, 70, 0.5), rgba(42, 47, 58, 0.5));
+  border: 1px solid rgba(223, 208, 184, 0.1);
+  border-radius: 16px;
+  padding: 16px 18px;
+  cursor: pointer;
+  transition: all 0.25s ease;
+  text-align: left;
+  color: var(--psc-text);
+}
+
+.psc-table-card:hover {
+  background: linear-gradient(135deg, rgba(57, 62, 70, 0.7), rgba(42, 47, 58, 0.7));
+  border-color: rgba(223, 208, 184, 0.3);
+  transform: translateY(-2px);
+  box-shadow: 0 12px 24px rgba(0, 0, 0, 0.3);
+}
+
+.psc-table-card--active {
+  background: linear-gradient(135deg, rgba(223, 208, 184, 0.15), rgba(223, 208, 184, 0.08));
+  border-color: rgba(223, 208, 184, 0.45);
+  box-shadow: 0 8px 20px rgba(223, 208, 184, 0.1);
+}
+
+.psc-table-card-icon {
+  font-size: 28px;
+  width: 48px;
+  height: 48px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: rgba(0, 0, 0, 0.3);
+  border-radius: 12px;
+  flex-shrink: 0;
+}
+
+.psc-table-card-content {
+  flex: 1;
+  min-width: 0;
+}
+
+.psc-table-card-name {
+  font-size: 15px;
+  font-weight: 600;
+  margin-bottom: 4px;
+  letter-spacing: 0.2px;
+}
+
+.psc-table-card-meta {
+  display: flex;
+  gap: 12px;
+  font-size: 12px;
+  color: var(--psc-text-muted);
+}
+
+.psc-table-card-rows {
+  background: rgba(74, 222, 128, 0.15);
+  color: #4ade80;
+  padding: 2px 8px;
+  border-radius: 6px;
+  font-weight: 500;
+}
+
+.psc-table-card-cols {
+  background: rgba(96, 165, 250, 0.15);
+  color: #60a5fa;
+  padding: 2px 8px;
+  border-radius: 6px;
+  font-weight: 500;
+}
+
+.psc-table-card-arrow {
+  color: var(--psc-text-muted);
+  font-size: 18px;
+  transition: transform 0.2s ease;
+}
+
+.psc-table-card:hover .psc-table-card-arrow {
+  transform: translateX(4px);
+  color: var(--psc-text);
+}
+
+/* SQL Query Editor */
+.psc-sql-query-section {
+  background: linear-gradient(135deg, #0f1419, #0a0d14);
+}
+
+.psc-sql-editor {
+  display: flex;
+  gap: 12px;
+  align-items: flex-start;
+}
+
+.psc-sql-input {
+  flex: 1;
+  background: rgba(0, 0, 0, 0.4);
+  border: 1px solid rgba(223, 208, 184, 0.2);
+  border-radius: 12px;
+  padding: 14px 16px;
+  color: var(--psc-text);
+  font-family: "SF Mono", "Fira Code", "Consolas", monospace;
+  font-size: 13px;
+  line-height: 1.5;
+  resize: vertical;
+  min-height: 80px;
+}
+
+.psc-sql-input:focus {
+  outline: none;
+  border-color: rgba(223, 208, 184, 0.5);
+  box-shadow: 0 0 0 3px rgba(223, 208, 184, 0.1);
+}
+
+.psc-sql-input::placeholder {
+  color: var(--psc-text-muted);
+  opacity: 0.6;
+}
+
+.psc-sql-run-btn {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  background: linear-gradient(135deg, #4ade80, #22c55e);
+  border: none;
+  border-radius: 12px;
+  padding: 14px 24px;
+  color: #000;
+  font-size: 14px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: all 0.2s ease;
+  white-space: nowrap;
+}
+
+.psc-sql-run-btn:hover:not(:disabled) {
+  background: linear-gradient(135deg, #22c55e, #16a34a);
+  transform: translateY(-1px);
+  box-shadow: 0 8px 20px rgba(74, 222, 128, 0.25);
+}
+
+.psc-sql-run-btn:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+
+.psc-sql-error {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-top: 12px;
+  padding: 12px 16px;
+  background: rgba(249, 115, 115, 0.1);
+  border: 1px solid rgba(249, 115, 115, 0.3);
+  border-radius: 10px;
+  color: #fca5a5;
+  font-size: 13px;
+}
+
+.psc-sql-error-icon {
+  font-size: 16px;
+}
+
+/* SQL Results */
+.psc-sql-results {
+  background: #0a0d14;
+}
+
+.psc-sql-results-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin-bottom: 16px;
+}
+
+.psc-sql-results-header h3 {
+  margin: 0;
+}
+
+.psc-sql-results-meta {
+  display: flex;
+  gap: 12px;
+}
+
+.psc-sql-results-count {
+  background: rgba(223, 208, 184, 0.1);
+  color: var(--psc-text);
+  padding: 4px 12px;
+  border-radius: 8px;
+  font-size: 12px;
+  font-weight: 500;
+}
+
+.psc-sql-results-time {
+  background: rgba(168, 85, 247, 0.15);
+  color: #c084fc;
+  padding: 4px 12px;
+  border-radius: 8px;
+  font-size: 12px;
+  font-weight: 500;
+}
+
+.psc-sql-table-wrapper {
+  overflow-x: auto;
+  border-radius: 12px;
+  border: 1px solid rgba(223, 208, 184, 0.1);
+}
+
+.psc-sql-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 13px;
+}
+
+.psc-sql-table th {
+  background: rgba(223, 208, 184, 0.08);
+  padding: 12px 14px;
+  text-align: left;
+  font-weight: 600;
+  font-size: 12px;
+  text-transform: uppercase;
+  letter-spacing: 0.5px;
+  color: var(--psc-text);
+  border-bottom: 1px solid rgba(223, 208, 184, 0.15);
+  white-space: nowrap;
+}
+
+.psc-sql-table td {
+  padding: 10px 14px;
+  border-bottom: 1px solid rgba(255, 255, 255, 0.04);
+  color: var(--psc-text-muted);
+  max-width: 300px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.psc-sql-table tr:hover td {
+  background: rgba(223, 208, 184, 0.04);
+  color: var(--psc-text);
+}
+
+.psc-sql-table tr:last-child td {
+  border-bottom: none;
+}
+
+.psc-sql-truncated {
+  margin-top: 12px;
+  padding: 10px 16px;
+  background: rgba(250, 204, 21, 0.08);
+  border: 1px solid rgba(250, 204, 21, 0.2);
+  border-radius: 10px;
+  color: #fcd34d;
+  font-size: 13px;
+  text-align: center;
+}
+
+@media (max-width: 768px) {
+  .psc-dashboard-tabs {
+    flex-wrap: wrap;
+  }
+  
+  .psc-dashboard-tab {
+    flex: 1;
+    justify-content: center;
+    min-width: 140px;
+  }
+  
+  .psc-table-cards-grid {
+    grid-template-columns: 1fr;
+  }
+  
+  .psc-sql-editor {
+    flex-direction: column;
+  }
+  
+  .psc-sql-run-btn {
+    width: 100%;
+    justify-content: center;
+  }
+}
