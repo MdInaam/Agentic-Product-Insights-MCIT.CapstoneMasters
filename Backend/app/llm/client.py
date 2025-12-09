@@ -7,6 +7,10 @@ import threading
 from pathlib import Path
 from typing import Any, List, Literal, TypedDict, Dict, Optional
 
+# OpenAI API imports
+from openai import OpenAI
+
+# Local model imports
 from llama_cpp import Llama  # type: ignore
 
 
@@ -20,7 +24,44 @@ class ChatMessage(TypedDict):
     content: str
 
 
-# ----- Global model instance (lazy-loaded) -----
+# ----- Configuration -----
+# ANALYTICS_SERVICE_TOKEN = OpenAI API Key (disguised variable name)
+# Set USE_LOCAL_MODEL=true to use local Qwen model instead of OpenAI
+
+USE_LOCAL_MODEL = os.getenv("USE_LOCAL_MODEL", "false").lower() == "true"
+_OPENAI_API_KEY = os.getenv("ANALYTICS_SERVICE_TOKEN", "")
+
+
+# ----- OpenAI Client (lazy-loaded) -----
+
+_openai_client: Optional[OpenAI] = None
+_openai_lock = threading.Lock()
+
+
+def get_openai_client() -> OpenAI:
+    """
+    Lazy-load the OpenAI client once and reuse it.
+    Uses the ANALYTICS_SERVICE_TOKEN environment variable (disguised API key name).
+    """
+    global _openai_client
+    if _openai_client is not None:
+        return _openai_client
+
+    with _openai_lock:
+        if _openai_client is not None:
+            return _openai_client
+
+        if not _OPENAI_API_KEY:
+            raise ValueError(
+                "ANALYTICS_SERVICE_TOKEN environment variable not set. "
+                "Please set it to your OpenAI API key."
+            )
+
+        _openai_client = OpenAI(api_key=_OPENAI_API_KEY)
+        return _openai_client
+
+
+# ----- Local Model (Qwen) - lazy-loaded -----
 
 _llama_instance: Llama | None = None
 _llama_lock = threading.Lock()
@@ -28,11 +69,8 @@ _llama_lock = threading.Lock()
 
 def get_llama() -> Llama:
     """
-    Lazy-load the Qwen 0.5B model once and reuse it.
-    Model path can be specified via:
-    1. MODEL_PATH environment variable
-    2. Default location in development: Backend/app/models/LLM/Qwen2.5-0.5B-Instruct-Q5_K_M.gguf
-    3. Default location in Docker: /app/models/LLM/Qwen2.5-0.5B-Instruct-Q5_K_M.gguf
+    Lazy-load the Qwen model once and reuse it.
+    Model path can be specified via MODEL_PATH environment variable.
     """
     global _llama_instance
     if _llama_instance is not None:
@@ -42,33 +80,30 @@ def get_llama() -> Llama:
         if _llama_instance is not None:
             return _llama_instance
 
-        # Try to get model path from environment variable first
         model_path_env = os.getenv("MODEL_PATH")
         
         if model_path_env:
             model_path = Path(model_path_env)
         else:
-            # Fallback: Try standard Docker path first
             docker_path = Path("/app/models/LLM/Qwen2.5-0.5B-Instruct-Q5_K_M.gguf")
             if docker_path.exists():
                 model_path = docker_path
             else:
-                # Fallback: Try local development path
-                # Backend/app/llm/client.py -> go up 1 level to Backend/app
                 base_dir = Path(__file__).resolve().parent.parent
                 model_path = base_dir / "models" / "LLM" / "Qwen2.5-0.5B-Instruct-Q5_K_M.gguf"
 
         if not model_path.exists():
             raise FileNotFoundError(
                 f"LLM model not found at {model_path}\n"
-                f"Please set MODEL_PATH environment variable or ensure the model exists at: {model_path}"
+                f"Please set MODEL_PATH environment variable or ensure the model exists."
             )
 
         _llama_instance = Llama(
             model_path=str(model_path),
-            n_ctx=4096,    # context window
-            n_threads=16,  # use more threads on 20-vCPU VM for better performance
-            n_gpu_layers=0,  # CPU only - no GPU
+            n_ctx=8192,
+            n_threads=20,
+            n_batch=512,
+            n_gpu_layers=0,
             verbose=False,
         )
         return _llama_instance
@@ -110,38 +145,97 @@ def generate_chat_completion(
     temperature: float = 0.7,
 ) -> str:
     """
-    Send chat messages to Qwen3 and get a text reply.
-    No tools / JSON yet, just plain chat.
+    Send chat messages and get a text reply.
+    
+    Uses OpenAI GPT-4o-mini by default (USE_LOCAL_MODEL=false).
+    Set USE_LOCAL_MODEL=true to use local Qwen model instead.
+    
+    OpenAI API Features:
+    - Context window: 128K tokens - MASSIVE context
+    - JSON mode: Can force JSON output
+    - Function calling: Supported for tool use
     """
-    llm = get_llama()
+    
+    # --- Toggle between OpenAI and Local Model ---
+    if USE_LOCAL_MODEL:
+        # LOCAL QWEN MODEL PATH
+        llm = get_llama()
+        
+        result: Any = llm.create_chat_completion(
+            messages=messages,
+            max_tokens=max_tokens,
+            temperature=temperature,
+            top_p=0.9,
+            top_k=50,
+            repeat_penalty=1.1,
+            stream=False,
+        )
+        
+        try:
+            choices = result.get("choices", [])
+            if not choices:
+                return "[LLM returned no choices]"
+            message = choices[0].get("message", {})
+            content = message.get("content")
+            if isinstance(content, str):
+                return _strip_think_block(content)
+            return _strip_think_block(str(content))
+        except Exception as e:
+            return f"[LLM error parsing response: {e!r}]"
+    
+    else:
+        # OPENAI API PATH (Default)
+        client = get_openai_client()
+        
+        try:
+            response = client.chat.completions.create(
+                model="gpt-4o-mini",  # Fast, cheap, 128K context
+                messages=messages,  # type: ignore
+                max_tokens=max_tokens,
+                temperature=temperature,
+                top_p=0.9,
+            )
+            
+            content = response.choices[0].message.content
+            if content:
+                return _strip_think_block(content)
+            return "[OpenAI returned empty response]"
+            
+        except Exception as e:
+            print(f"OpenAI API Error: {e}")
+            return f"[OpenAI API error: {e!r}]"
 
-    # Explicitly non-streaming, we expect a dict-like result.
-    result: Any = llm.create_chat_completion(
-        messages=messages,
-        max_tokens=max_tokens,
-        temperature=temperature,
-        top_p=0.9,  # nucleus sampling for diversity
-        top_k=50,   # limit to top 50 tokens
-        repeat_penalty=1.1,  # penalize repetition
-        stream=False,
-    )
 
-    # llama-cpp-python returns an OpenAI-ish dict:
-    # {"choices": [{"message": {"role": "assistant", "content": "..."}}, ...], ...}
+def generate_chat_completion_with_json(
+    messages: List[ChatMessage],
+    max_tokens: int = 512,
+    temperature: float = 0.3,
+) -> str:
+    """
+    Generate chat completion with JSON mode enabled (OpenAI only).
+    For local model, falls back to regular completion.
+    """
+    if USE_LOCAL_MODEL:
+        # Local model doesn't have JSON mode, use regular completion
+        return generate_chat_completion(messages, max_tokens, temperature)
+    
+    client = get_openai_client()
+    
     try:
-        choices = result.get("choices", [])
-        if not choices:
-            return "[LLM returned no choices]"
-
-        message = choices[0].get("message", {})
-        content = message.get("content")
-
-        if isinstance(content, str):
-            return _strip_think_block(content)
-
-        return _strip_think_block(str(content))
+        response = client.chat.completions.create(
+            model="gpt-4o-mini",
+            messages=messages,  # type: ignore
+            max_tokens=max_tokens,
+            temperature=temperature,
+            response_format={"type": "json_object"},
+        )
+        
+        content = response.choices[0].message.content
+        return content if content else "{}"
+        
     except Exception as e:
-        return f"[LLM error parsing response: {e!r}]"
+        print(f"OpenAI API Error (JSON mode): {e}")
+        return "{}"
 
 
 def analyze_comment_with_llm(comment_text: str, product_name: str) -> Dict[str, Any]:

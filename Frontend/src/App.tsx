@@ -417,6 +417,17 @@ const App: React.FC = () => {
     const userText = input.trim();
     setInput("");
     setIsSending(true);
+
+    // Optimistically add user message to UI immediately
+    const tempUserMsg: Message = {
+      id: `temp-${Date.now()}`,
+      role: "user",
+      content: userText,
+      created_at: new Date().toISOString(),
+    };
+    setMessages((prev) => [...prev, tempUserMsg]);
+    
+    // Show typing indicator AFTER user message is displayed
     setIsAssistantTyping(true);
 
     try {

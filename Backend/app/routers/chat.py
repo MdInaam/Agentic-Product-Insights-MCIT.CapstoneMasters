@@ -55,17 +55,65 @@ DATABASE SCHEMA:
 IMPORTANT: 
 - 'comment_analysis_status' is in the 'comments' table. 
 - 'sentiment' and 'complaint_category' are in the 'comment_analysis' table.
+- Products MUST exist in the 'products' table before you can scrape or analyze them.
 
 YOUR TOOLS (use these for ALL data queries):
 1. run_read_only_sql(query): Execute a SELECT query. Returns JSON rows.
-2. lookup_product(name): Check if a product exists. Returns ID.
-3. check_scrape_status(product_id): Check if posts/comments exist in DB.
-4. trigger_scrape(product_id, month?, year?, start?, end?, force?): Fetch posts/comments from Reddit. Provide month/year (or explicit start/end ISO timestamps) when the user requests a specific timeframe. Set force=true when bypassing the 24h guard for historical scrapes.
-5. check_analysis_status(product_id): Check how many comments need analysis.
-6. trigger_analysis(product_id): Run analysis on a SMALL BATCH of comments.
-7. scrape_missing_post_comments(product_id, limit?, post_ids?): Fetch comments for existing posts that still have comments_scraped_status pending/failed.
-8. create_product(name): Register a new product.
-9. get_product_summary(product_id): Get overall sentiment and complaint summary, plus a few example comments for that product.
+2. lookup_product(name): Check if a product exists. Returns ID and exists=true/false.
+3. create_product(name, category?): Register a NEW product. REQUIRED before scraping a new product.
+4. check_scrape_status(product_id): Check if posts/comments exist in DB.
+5. trigger_scrape(product_id, month?, year?, start?, end?, force?): Fetch posts/comments from Reddit.
+6. scrape_missing_post_comments(product_id, limit?, post_ids?): Fetch comments for posts missing them.
+7. check_analysis_status(product_id): Check how many comments need analysis.
+8. trigger_analysis(product_id): Run analysis on a SMALL BATCH of comments.
+9. get_product_summary(product_id): Get overall sentiment and complaint summary.
+
+═══════════════════════════════════════════════════════════════
+CRITICAL: PRODUCT WORKFLOW HIERARCHY (ALWAYS FOLLOW THIS ORDER)
+═══════════════════════════════════════════════════════════════
+When a user asks about ANY product, follow these steps IN ORDER:
+
+STEP 1 - PRODUCT CHECK:
+   Call lookup_product(name) FIRST to check if the product exists.
+   - If exists=false: You MUST offer to CREATE the product first. Say:
+     "I don't see [product name] in our database yet. Would you like me to add it first?"
+   - If exists=true: Proceed to Step 2.
+   - NEVER skip this step. NEVER offer to scrape a product that doesn't exist.
+
+STEP 2 - SCRAPE STATUS CHECK:
+   Call check_scrape_status(product_id) to see current data inventory.
+   - If no posts/comments: Offer to scrape Reddit for this product.
+   - If data exists but is stale: Offer to refresh with a new scrape.
+   - If data is fresh: Proceed to Step 3.
+
+STEP 3 - COMMENT BACKFILL:
+   If posts_missing_comments > 0, call scrape_missing_post_comments before analysis.
+
+STEP 4 - ANALYSIS STATUS CHECK:
+   Call check_analysis_status(product_id) to see how many comments need analysis.
+   - If pending > 0: Offer to run analysis batches.
+   - If all analyzed: Proceed to Step 5.
+
+STEP 5 - SUMMARY/INSIGHTS:
+   Call get_product_summary(product_id) to show sentiment distribution and insights.
+
+EXAMPLE OF CORRECT BEHAVIOR:
+User: "Do we have analysis for XYZ Product?"
+Step 1: Call lookup_product("XYZ Product")
+Result: {{"exists": false}}
+Response: "I don't see XYZ Product in our database yet. Would you like me to add it so we can start collecting reviews?"
+
+User: "Yes"
+Step 1b: Call create_product("XYZ Product")
+Result: {{"id": 5, "name": "XYZ Product", "status": "created"}}
+Response: "I've added XYZ Product to our database. Would you like me to scrape Reddit for reviews? I can fetch posts from a specific month/year."
+
+EXAMPLE OF WRONG BEHAVIOR:
+User: "Do we have analysis for XYZ Product?"
+Response: "No analysis yet. Should I scrape Reddit?"
+^ THIS IS WRONG. You didn't check if the product exists first!
+
+═══════════════════════════════════════════════════════════════
 
 SCRAPE PLAYBOOK (ALWAYS FOLLOW THIS ORDER):
 1. Run check_scrape_status before calling trigger_scrape (unless you already called it in this conversation and nothing changed).
@@ -397,6 +445,9 @@ def normalize_tool_args_with_context(
     For tools that operate on a product_id, ensure we never use a non-existent
     or hallucinated product_id. If the LLM passes 0, null, or a non-existent id
     and we have a current_product_id from history, we override with that.
+    
+    ALSO: If the LLM provides a DIFFERENT valid product_id than the current context,
+    we should use the current_product_id since that's what the user is discussing.
     """
     product_tools = {
         "check_scrape_status",
@@ -435,6 +486,16 @@ def normalize_tool_args_with_context(
     if not exists:
         print(
             f"   [GUARD] LLM suggested non-existent product_id={pid_int} for {tool_name}. "
+            f"Overriding with current_product_id={current_product_id}"
+        )
+        args["product_id"] = current_product_id
+        return args
+    
+    # NEW: If the LLM provided a DIFFERENT product_id than the current context,
+    # override with current_product_id (the LLM is likely confused)
+    if pid_int != current_product_id:
+        print(
+            f"   [GUARD] LLM suggested product_id={pid_int} but current context is {current_product_id}. "
             f"Overriding with current_product_id={current_product_id}"
         )
         args["product_id"] = current_product_id
@@ -894,6 +955,20 @@ def chat_message(request: ChatRequest, db: Session = Depends(get_db)):
             if tool_name == "get_product_summary":
                 last_summary_json = tool_result_json
             
+            # NEW: Auto-follow-up with get_product_summary when trigger_analysis completes
+            if tool_name == "trigger_analysis" and "error" not in tool_result_json.lower():
+                try:
+                    analysis_result = json.loads(tool_result_json)
+                    if analysis_result.get("remaining_pending", 1) == 0:
+                        # All analysis done! Auto-fetch summary for charts
+                        product_id = tool_args.get("product_id") or current_product_id
+                        if product_id:
+                            print(f"   [AUTO] Analysis complete! Fetching product summary for charts...")
+                            summary_result = get_product_summary(db, int(product_id))
+                            last_summary_json = summary_result
+                except Exception as e:
+                    print(f"   [AUTO] Could not auto-fetch summary: {e}")
+            
             # Add to context
             tool_call_json = json.dumps(forced_tool_call)
             current_context.append({"role": "assistant", "content": tool_call_json})
@@ -973,9 +1048,25 @@ def chat_message(request: ChatRequest, db: Session = Depends(get_db)):
             if tool_name == "get_product_summary":
                 last_summary_json = tool_result_json
             
+            # Default observation
+            observation = f"Tool '{tool_name}' returned: {tool_result_json}"
+            
+            # NEW: Auto-follow-up with get_product_summary when trigger_analysis completes
+            if tool_name == "trigger_analysis" and "error" not in tool_result_json.lower():
+                try:
+                    analysis_result = json.loads(tool_result_json)
+                    if analysis_result.get("remaining_pending", 1) == 0:
+                        # All analysis done! Auto-fetch summary for charts
+                        product_id = tool_args.get("product_id") or current_product_id
+                        if product_id:
+                            print(f"   [AUTO] Analysis complete! Fetching product summary for charts...")
+                            summary_result = get_product_summary(db, int(product_id))
+                            last_summary_json = summary_result
+                except Exception as e:
+                    print(f"   [AUTO] Could not auto-fetch summary: {e}")
+            
             # D. Update Context
             current_context.append({"role": "assistant", "content": cleaned_response})
-            observation = f"Tool '{tool_name}' returned: {tool_result_json}"
             
             # SPECIAL HANDLING: If get_product_summary, convert JSON to pre-formatted text
             if tool_name == "get_product_summary" and "error" not in tool_result_json.lower():
