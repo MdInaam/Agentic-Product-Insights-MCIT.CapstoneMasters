@@ -1,3 +1,6 @@
+from dotenv import load_dotenv
+load_dotenv()  # Load .env file before anything else
+
 from fastapi import FastAPI, Response
 from fastapi.middleware.cors import CORSMiddleware
 from .routers import products, scrape
