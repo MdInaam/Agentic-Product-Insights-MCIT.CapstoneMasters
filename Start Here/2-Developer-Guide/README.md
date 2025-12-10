@@ -1,130 +1,293 @@
-# 🛠️ Developer Guide
+#                 Agentic Product Scraping & Analysis
 
-**Everything you need to clone, set up, and contribute to this project.**
+**AI-Powered Customer Feedback Analysis for MCIT Capstone at Elmhurst**
+
+*Turn thousands of Reddit comments into actionable product insights in minutes.*
+
+[![MIT License](https://img.shields.io/badge/License-MIT-green.svg)](https://choosealicense.com/licenses/mit/)[![Python 3.11+](https://img.shields.io/badge/Python-3.11+-blue.svg)](https://www.python.org/)[![React 18](https://img.shields.io/badge/React-18-61DAFB.svg)](https://reactjs.org/)[![FastAPI](https://img.shields.io/badge/FastAPI-0.109-009688.svg)](https://fastapi.tiangolo.com/)
+
+[**Explore the Docs »**](./Start%20Here/README.md)
+
+[Live Demo](http://172.190.74.212:3000) · [Report Bug](https://github.com/MdInaam/Agentic-Product-Sentiment-CapstoneMasters/issues) · [Request Feature](https://github.com/MdInaam/Agentic-Product-Sentiment-CapstoneMasters/issues)
 
 ---
 
-## 📖 Table of Contents
+## 📋 What is this?
 
-1. [Quick Start](#quick-start)
-2. [Detailed Guides](#detailed-guides)
-3. [Common Issues](#common-issues)
+Product Sentiment Cloud is an **AI-powered platform** that helps businesses understand what customers think about their products by:
+
+1.  🕷️ **Scraping Reddit** — Automatically collecting posts and comments
+2.  🧠 **Analyzing Sentiment** — Using AI to classify feedback as positive/negative/neutral
+3.  📊 **Visualizing Insights** — Dashboard with charts and metrics
+4.  💬 **Conversational Interface** — Talk to the AI agent in plain English
+
+### ✨ Key Features
+
+Feature
+
+Description
+
+**AI Chat Agent**
+
+Ask questions naturally: "What are the main complaints about Product X?"
+
+**Automated Scraping**
+
+Collect Reddit data with one command
+
+**Sentiment Analysis**
+
+GPT-4o-mini or local Qwen model
+
+**Visual Dashboard**
+
+Sentiment charts, complaint breakdowns, trends
+
+**SQL Viewer**
+
+Explore data directly, AI-powered SQL generation
 
 ---
 
 ## Quick Start
 
-If you're experienced with Git and Python, here's the fast track:
+### Prerequisites
+
+-   Python 3.11+
+-   Node.js 18+
+-   Git
+
+### 1. Clone the Repository
 
 ```bash
-# 1. Clone the repository
-git clone https://github.com/MdInaam/Agentic-Product-Sentiment-CapstoneMasters.git
-cd Agentic-Product-Sentiment-CapstoneMasters
+git clone https://github.com/MdInaam/Agentic-Product-Sentiment-CapstoneMasters.gitcd Agentic-Product-Sentiment-CapstoneMasters
+```
 
-# 2. Set up Backend
-cd Backend
-python -m venv .venv
-.\.venv\Scripts\Activate.ps1   # Windows
-# source .venv/bin/activate    # Mac/Linux
-pip install -r requirements.txt
+### 2. Set Up Backend
 
-# 3. Configure environment
-# Edit Backend/.env and add your OpenAI API key
+```bash
+cd Backendpython -m venv .venv# Windows..venvScriptsActivate.ps1# macOS/Linuxsource .venv/bin/activatepip install -r requirements.txt
+```
 
-# 4. Run Backend
+### 3. Configure Environment
+
+Create `Backend/.env`:
+
+```env
+# Option 1: Use OpenAI (recommended)ANALYTICS_SERVICE_TOKEN=sk-your-openai-api-key# Option 2: Use local model (free, no API key)# USE_LOCAL_MODEL=true
+```
+
+### 4. Run Backend
+
+```bash
 uvicorn app.main:app --reload --port 8000
-
-# 5. Run Frontend (new terminal)
-cd Frontend
-npm install
-npm run dev
 ```
 
-Open http://localhost:5173 and you're ready to go!
-
----
-
-## Detailed Guides
-
-New to development? Follow these step-by-step guides:
-
-| Guide                                                          | Description                              | Time   |
-| -------------------------------------------------------------- | ---------------------------------------- | ------ |
-| [📋 Prerequisites](./Prerequisites.md)                         | What software you need installed         | 10 min |
-| [📥 Cloning & Setup](./Cloning-And-Setup.md)                   | How to clone the repository (Git basics) | 15 min |
-| [🚀 Running Locally](./Running-Locally.md)                     | How to start the app on your machine     | 10 min |
-| [⚙️ Environment Configuration](./Environment-Configuration.md) | API keys, local models, database setup   | 15 min |
-| [🤝 Contributing](./Contributing.md)                           | How to submit your changes               | 10 min |
-
----
-
-## Common Issues
-
-### "ModuleNotFoundError: No module named 'xyz'"
-
-You're missing a Python package. Run:
+### 5. Run Frontend (new terminal)
 
 ```bash
-pip install -r requirements.txt
+cd Frontendnpm installnpm run dev
 ```
 
-### "ANALYTICS_SERVICE_TOKEN environment variable not set"
+### 6. Open the App
 
-You need to set your OpenAI API key. See [Environment Configuration](./Environment-Configuration.md).
+🎉 Go to **[http://localhost:5173](http://localhost:5173)**
 
-### "Connection refused" on port 5432
+---
 
-The backend is trying to connect to PostgreSQL but you're using SQLite locally. Make sure `DATABASE_URL` is NOT set in your `.env` file.
+## 📚 Documentation
 
-### Frontend shows blank page
+New to the project? Start here:
 
-Make sure the backend is running on port 8000. The frontend expects the API at `http://localhost:8000`.
+Guide
+
+Description
+
+[**📖 Start Here**](./Start%20Here/README.md)
+
+Main documentation hub
+
+[**🧠 Project Understanding**](./Start%20Here/1-Understanding-The-Project/README.md)
+
+How it works, architecture, tech stack
+
+[**🛠️ Developer Guide**](./Start%20Here/2-Developer-Guide/README.md)
+
+Setup, running, contributing
+
+[**💼 Business Case**](./Start%20Here/3-Business-Case/README.md)
+
+Problem, solution, features
+
+### Quick Links
+
+-   [Architecture Deep-Dive](./Start%20Here/1-Understanding-The-Project/Architecture.md)
+-   [AI Agent System](./Start%20Here/1-Understanding-The-Project/AI-Agent-System.md)
+-   [Environment Configuration](./Start%20Here/2-Developer-Guide/Environment-Configuration.md)
+-   [Azure Infrastructure](./Start%20Here/1-Understanding-The-Project/Azure-Infrastructure.md)
+
+---
+
+## Architecture
+
+```
+┌─────────────────────────────────────────────────────────────────┐│                     FRONTEND (React)                            ││              Chat Panel │ Dashboard │ SQL Viewer                │└─────────────────────────────────────────────────────────────────┘                              │                         REST API                              │┌─────────────────────────────────────────────────────────────────┐│                     BACKEND (FastAPI)                           ││  ┌─────────────────────────────────────────────────────────┐   ││  │                  AI AGENT (9 Tools)                      │   ││  │  • Scrape Reddit    • Query Database    • Analyze Data  │   ││  └─────────────────────────────────────────────────────────┘   ││  ┌─────────────────────────────────────────────────────────┐   ││  │                   LLM Integration                        │   ││  │         OpenAI GPT-4o-mini  OR  Local Qwen 2.5          │   ││  └─────────────────────────────────────────────────────────┘   │└─────────────────────────────────────────────────────────────────┘                              │                ┌─────────────┴─────────────┐                │                           │        ┌───────────────┐           ┌───────────────┐        │   Database    │           │    Reddit     │        │ PostgreSQL/   │           │     API       │        │   SQLite      │           │               │        └───────────────┘           └───────────────┘
+```
+
+---
+
+## 🤖 AI Configuration
+
+### Option 1: OpenAI API (Recommended)
+
+Best quality, fastest responses. Requires API key.
+
+```env
+ANALYTICS_SERVICE_TOKEN=sk-your-openai-api-key
+```
+
+### Option 2: Local Model (Free)
+
+Completely free, offline capable. Requires powerful hardware.
+
+```env
+USE_LOCAL_MODEL=true
+```
+
+Download a Qwen model and place in `Backend/app/models/LLM/`:
+
+-   [Qwen2.5-7B](https://huggingface.co/Qwen/Qwen2.5-7B-Instruct-GGUF) (~5.5GB, best quality)
+-   [Qwen2.5-3B](https://huggingface.co/Qwen/Qwen2.5-3B-Instruct-GGUF) (~2.1GB, balanced)
+-   [Qwen2.5-0.5B](https://huggingface.co/Qwen/Qwen2.5-0.5B-Instruct-GGUF) (~400MB, fastest)
+
+📝 [Full configuration guide](./Start%20Here/2-Developer-Guide/Environment-Configuration.md)
+
+---
+
+## Docker Deployment
+
+Run the full stack with Docker:
+
+```bash
+docker compose up --build
+```
+
+Access:
+
+-   Frontend: [http://localhost:3000](http://localhost:3000)
+-   Backend API: [http://localhost:8000](http://localhost:8000)
+-   API Docs: [http://localhost:8000/docs](http://localhost:8000/docs)
+
+---
+
+## Azure Deployment
+
+Production deployment on Azure with 4 VMs:
+
+VM
+
+Role
+
+Services
+
+**linux-app-vm**
+
+Application Server
+
+Docker, FastAPI, React, PostgreSQL
+
+**monitoring-vm**
+
+Monitoring
+
+Prometheus, Grafana
+
+**win-ad-server**
+
+Domain Controller
+
+Active Directory
+
+**jumpbox-win11**
+
+Secure Access
+
+RDP Gateway
+
+📝 [Azure Infrastructure Details](./Start%20Here/1-Understanding-The-Project/Azure-Infrastructure.md)
 
 ---
 
 ## Project Structure
 
 ```
-📁 Agentic-Product-Sentiment-CapstoneMasters/
-│
-├── 📁 Backend/                 ← Python FastAPI backend
-│   ├── 📁 app/
-│   │   ├── 📄 main.py         ← FastAPI app entry point
-│   │   ├── 📄 db.py           ← Database configuration
-│   │   ├── 📁 routers/        ← API route handlers
-│   │   ├── 📁 models/         ← SQLAlchemy models
-│   │   ├── 📁 schemas/        ← Pydantic schemas
-│   │   ├── 📁 agent/          ← AI agent tools
-│   │   ├── 📁 llm/            ← LLM client (OpenAI/local)
-│   │   └── 📁 scrapers/       ← Reddit scraping logic
-│   ├── 📄 requirements.txt    ← Python dependencies
-│   ├── 📄 Dockerfile          ← Docker build instructions
-│   └── 📄 .env                ← Environment variables (create this)
-│
-├── 📁 Frontend/                ← React TypeScript frontend
-│   ├── 📁 src/
-│   │   ├── 📄 App.tsx         ← Main React component
-│   │   ├── 📄 App.css         ← Styles
-│   │   └── 📄 main.tsx        ← Entry point
-│   ├── 📄 package.json        ← Node dependencies
-│   └── 📄 vite.config.ts      ← Vite configuration
-│
-├── 📁 Start Here/              ← Documentation (you are here)
-├── 📁 Docs/                    ← Additional documents
-├── 📁 infra/                   ← Infrastructure configs
-│
-├── 📄 docker-compose.yml       ← Multi-container setup
-├── 📄 README.md                ← Main project readme
-└── 📄 LICENSE                  ← MIT License
+📁 Agentic-Product-Sentiment-CapstoneMasters/├── 📁 Backend/                 ← Python FastAPI backend│   ├── 📁 app/│   │   ├── main.py            ← FastAPI entry point│   │   ├── db.py              ← Database config│   │   ├── 📁 routers/        ← API endpoints│   │   ├── 📁 agent/          ← AI agent tools│   │   ├── 📁 llm/            ← LLM integration│   │   └── 📁 scrapers/       ← Reddit scraping│   └── requirements.txt│├── 📁 Frontend/                ← React TypeScript frontend│   ├── 📁 src/│   │   ├── App.tsx            ← Main component│   │   └── App.css            ← Styles│   └── package.json│├── 📁 Start Here/              ← 📚 Documentation│   ├── 📁 1-Understanding-The-Project/│   ├── 📁 2-Developer-Guide/│   └── 📁 3-Business-Case/│├── docker-compose.yml          ← Docker orchestration└── README.md                   ← You are here
 ```
 
 ---
 
-## Need Help?
+## Tech Stack
 
-- 📧 Open an issue on [GitHub](https://github.com/MdInaam/Agentic-Product-Sentiment-CapstoneMasters/issues)
-- 📖 Check the [Project Understanding](../1-Understanding-The-Project/README.md) docs for how things work
+Layer
+
+Technology
+
+**Frontend**
+
+React 18, TypeScript, Vite
+
+**Backend**
+
+FastAPI, Python 3.11, SQLAlchemy
+
+**Database**
+
+PostgreSQL (prod), SQLite (dev)
+
+**AI/LLM**
+
+OpenAI GPT-4o-mini, Qwen 2.5 (local)
+
+**Scraping**
+
+Reddit JSON API, httpx
+
+**Deployment**
+
+Docker, Azure VMs
+
+**Monitoring**
+
+Prometheus, Grafana
 
 ---
 
-**[← Back to Start Here](../README.md)** | **[Next: Prerequisites →](./Prerequisites.md)**
+## Contributing
+
+Contributions are welcome! See the [Contributing Guide](./Start%20Here/2-Developer-Guide/Contributing.md) for details.
+
+```bash
+# 1. Fork the repository# 2. Create a feature branchgit checkout -b feature/amazing-feature# 3. Make your changes# 4. Commitgit commit -m "feat: Add amazing feature"# 5. Pushgit push origin feature/amazing-feature# 6. Open a Pull Request
+```
+
+---
+
+## License
+
+This project is licensed under the MIT License - see the [LICENSE](LICENSE) file for details.
+
+---
+
+## Acknowledgments
+
+-   [FastAPI](https://fastapi.tiangolo.com/) - Modern Python web framework
+-   [React](https://reactjs.org/) - UI library
+-   [OpenAI](https://openai.com/) - GPT models
+-   [Qwen](https://github.com/QwenLM/Qwen2.5) - Open-source LLM
+-   [Reddit](https://www.reddit.com/) - Data source
+
+---
+
+**[⬆ Back to Top](#-product-sentiment-cloud)**
+
+Made with ❤️ for the Capstone Project
